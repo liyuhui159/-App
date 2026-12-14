@@ -32,10 +32,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class QuickEntryActivity extends Activity {
-    private static final int PRIMARY = Color.rgb(91, 95, 239);
-    private static final int PRIMARY_DARK = Color.rgb(34, 36, 77);
+    private int PRIMARY = 0xff256798;
+    private int PRIMARY_DARK = 0xff202937;
+    private boolean dark;
     private static final String[] CATEGORIES = {"餐饮", "交通", "购物", "住房", "学习", "医疗", "娱乐", "通讯", "人情", "工资", "退款", "其他"};
-    private static final String[] ACCOUNTS = {"微信", "支付宝", "银行卡", "信用卡", "现金", "其他"};
+    private String[] ACCOUNTS;
     private final SimpleDateFormat dateTimeFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
     private final Calendar selectedTime = Calendar.getInstance();
 
@@ -50,7 +51,14 @@ public class QuickEntryActivity extends Activity {
     private long entryId = -1L;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
+        dark=MainActivity.night(this);
+        if(dark) {
+            setTheme(android.R.style.Theme_Material_Dialog_Alert);
+            PRIMARY=0xffacd3f6;
+            PRIMARY_DARK=0xffe4e5ea;
+        }
         super.onCreate(savedInstanceState);
+        try (MainActivity.LedgerDb db = new MainActivity.LedgerDb(this)) { ACCOUNTS=db.names(); }
         requestNotifyPermissionIfNeeded();
         QuickNotificationHelper.show(this);
         buildUi();
@@ -66,7 +74,7 @@ public class QuickEntryActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18), dp(18), dp(18), dp(18));
-        root.setBackground(liquidBg(Color.argb(235, 244, 247, 255), dp(0)));
+        root.setBackground(liquidBg(dark ? 0xff10141b : 0xfff1f4f8, dp(0)));
         scroll.addView(root);
         setContentView(scroll);
 
@@ -74,13 +82,13 @@ public class QuickEntryActivity extends Activity {
         root.addView(card);
         TextView title = text("自动识别到账单", 24, PRIMARY_DARK, true);
         card.addView(title);
-        TextView sub = text("可再次编辑金额、分类、账户、备注和日期时间。", 13, Color.rgb(100, 105, 125), false);
+        TextView sub = text("可再次编辑金额、分类、账户、备注和日期时间。", 13, dark ? 0xffb1b5bf : 0xff596375, false);
         sub.setPadding(0, dp(4), 0, dp(12));
         card.addView(sub);
 
-        rawPreview = text("", 13, Color.rgb(75, 82, 105), false);
+        rawPreview = text("", 13, dark ? 0xffb1b5bf : 0xff596375, false);
         rawPreview.setPadding(dp(14), dp(12), dp(14), dp(12));
-        rawPreview.setBackground(liquidBg(Color.argb(150, 255, 255, 255), dp(18)));
+        rawPreview.setBackground(liquidBg(dark ? 0xff282d35 : 0xffedf1f6, dp(18)));
         card.addView(rawPreview, new LinearLayout.LayoutParams(-1, -2));
 
         typeSpinner = spinner(new String[]{"💸 支出", "💰 收入"});
@@ -105,13 +113,13 @@ public class QuickEntryActivity extends Activity {
         dateRow.addView(dateInput, new LinearLayout.LayoutParams(0, dp(48), 1));
         TextView gapDate = new TextView(this);
         dateRow.addView(gapDate, new LinearLayout.LayoutParams(dp(8), 1));
-        Button calendarBtn = button("📅", Color.argb(120, 255, 255, 255), PRIMARY);
+        Button calendarBtn = button("📅", dark ? 0xff282d35 : 0xffedf1f6, PRIMARY);
         calendarBtn.setTextSize(20);
         calendarBtn.setOnClickListener(v -> showDateTimePicker());
         dateRow.addView(calendarBtn, new LinearLayout.LayoutParams(dp(58), dp(48)));
         card.addView(dateRow);
 
-        Button auto = button("🔍 自动识别商户/商品/分类", Color.argb(120, 255, 255, 255), PRIMARY);
+        Button auto = button("🔍 自动识别商户/商品/分类", dark ? 0xff282d35 : 0xffedf1f6, PRIMARY);
         auto.setOnClickListener(v -> autoRecognizeAgain());
         card.addView(auto, new LinearLayout.LayoutParams(-1, dp(48)));
 
@@ -120,17 +128,17 @@ public class QuickEntryActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setPadding(0, dp(14), 0, 0);
         card.addView(actions);
-        Button cancel = button("取消", Color.argb(95, 255, 255, 255), PRIMARY_DARK);
+        Button cancel = button("取消", dark ? 0xff282d35 : 0xffedf1f6, PRIMARY_DARK);
         cancel.setOnClickListener(v -> finish());
         actions.addView(cancel, new LinearLayout.LayoutParams(0, dp(50), 1));
         TextView gap = new TextView(this);
         actions.addView(gap, new LinearLayout.LayoutParams(dp(10), 1));
-        Button save = button("保存入账", Color.rgb(52, 199, 89), Color.WHITE);
+        Button save = button("保存入账", 0xff137965, Color.WHITE);
         save.setOnClickListener(v -> saveEntry());
         actions.addView(save, new LinearLayout.LayoutParams(0, dp(50), 1));
     }
 
-    private LinearLayout glassCard() { LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(18), dp(18), dp(18), dp(18)); card.setBackground(liquidBg(Color.argb(190, 255, 255, 255), dp(28))); card.setElevation(dp(8)); return card; }
+    private LinearLayout glassCard() { LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(18), dp(18), dp(18), dp(18)); card.setBackground(liquidBg(dark ? 0xff1b1e23 : Color.WHITE, dp(28))); card.setElevation(dp(8)); return card; }
 
     private void fillFromIntent() {
         entryId = getIntent().getLongExtra("entry_id", -1L);
@@ -297,7 +305,7 @@ public class QuickEntryActivity extends Activity {
         e.amount = amount;
         e.type = cleanSpinner(typeSpinner.getSelectedItem().toString());
         e.category = cleanSpinner(categorySpinner.getSelectedItem().toString());
-        e.account = cleanSpinner(accountSpinner.getSelectedItem().toString());
+        e.account = ACCOUNTS[accountSpinner.getSelectedItemPosition()];
         e.note = noteInput.getText().toString().trim();
         e.source = getIntent().getStringExtra("source") == null ? (entryId > 0 ? "手动编辑" : "快捷记账") : getIntent().getStringExtra("source");
         e.time = selectedTime.getTimeInMillis();
@@ -322,15 +330,15 @@ public class QuickEntryActivity extends Activity {
     private String iconForAccount(String a) { if ("微信".equals(a)) return "💬"; if ("支付宝".equals(a)) return "🔵"; if ("银行卡".equals(a)) return "🏦"; if ("信用卡".equals(a)) return "💳"; if ("现金".equals(a)) return "💵"; return "📌"; }
     private void setTypeSelection(String value) { typeSpinner.setSelection(indexOfClean(new String[]{"💸 支出", "💰 收入"}, value)); }
     private void setCategorySelection(String value) { categorySpinner.setSelection(indexOfClean(categoryItems(), value)); }
-    private void setAccountSelection(String value) { accountSpinner.setSelection(indexOfClean(accountItems(), value)); }
+    private void setAccountSelection(String value) { int i = java.util.Arrays.asList(ACCOUNTS).indexOf(value); accountSpinner.setSelection(i<0?ACCOUNTS.length-1:i); }
     private int indexOfClean(String[] arr, String v) { if (v == null) return arr.length - 1; for (int i = 0; i < arr.length; i++) if (cleanSpinner(arr[i]).equals(v)) return i; return arr.length - 1; }
     private String cleanSpinner(String s) { if (s == null) return ""; return s.replaceAll("^[^\\p{IsHan}A-Za-z0-9]+\\s*", "").trim(); }
     private double parseDouble(String s) { try { return Double.parseDouble(s.replace("¥", "").trim()); } catch (Exception e) { return 0; } }
-    private TextView label(String s) { TextView t = text(s, 13, Color.rgb(80, 84, 105), true); t.setPadding(0, dp(12), 0, dp(5)); return t; }
-    private EditText input(String hint, boolean number) { EditText e = new EditText(this); e.setHint(hint); e.setTextSize(15); e.setSingleLine(false); e.setPadding(dp(14), 0, dp(14), 0); e.setBackground(liquidBg(Color.argb(135, 255, 255, 255), dp(18))); e.setInputType(number ? (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL) : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE); return e; }
-    private Spinner spinner(String[] items) { Spinner s = new Spinner(this); s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items)); s.setBackground(liquidBg(Color.argb(135, 255, 255, 255), dp(18))); return s; }
+    private TextView label(String s) { TextView t = text(s, 13, dark ? 0xffb1b5bf : 0xff596375, true); t.setPadding(0, dp(12), 0, dp(5)); return t; }
+    private EditText input(String hint, boolean number) { EditText e = new EditText(this); e.setHint(hint); e.setTextSize(15); e.setSingleLine(false); e.setPadding(dp(14), 0, dp(14), 0); e.setBackground(liquidBg(dark ? 0xff282d35 : 0xffedf1f6, dp(18))); e.setInputType(number ? (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL) : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE); return e; }
+    private Spinner spinner(String[] items) { Spinner s = new Spinner(this); s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items)); s.setBackground(liquidBg(dark ? 0xff282d35 : 0xffedf1f6, dp(18))); return s; }
     private Button button(String text, int bg, int fg) { Button b = new Button(this); b.setAllCaps(false); b.setText(text); b.setTextColor(fg); b.setTextSize(14); b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setBackground(liquidBg(bg, dp(22))); b.setElevation(dp(4)); b.setOnTouchListener((v, e) -> { if (e.getAction() == MotionEvent.ACTION_DOWN) v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(70).start(); else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1.04f).scaleY(1.04f).setDuration(80).withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).start()).start(); return false; }); return b; }
     private TextView text(String s, int sp, int color, boolean bold) { TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t; }
-    private GradientDrawable liquidBg(int color, int radius) { GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Color.argb(235, 255, 255, 255), color, Color.argb(90, 255, 255, 255)}); g.setCornerRadius(radius); g.setStroke(dp(1), Color.argb(190, 255, 255, 255)); return g; }
+    private GradientDrawable liquidBg(int color, int radius) { GradientDrawable g=new GradientDrawable(); g.setColor(color); g.setCornerRadius(radius); return g; }
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
 }
