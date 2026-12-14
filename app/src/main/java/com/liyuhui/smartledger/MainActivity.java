@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private WebView web;
+    private AccessHealth health;
     protected JSONObject reviewInfo() throws JSONException {return null;}
     private boolean quick(){return this instanceof QuickEntryActivity;}
     private boolean submitted;
@@ -77,6 +78,10 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if(!quick()){
+            health=new AccessHealth(this);
+            health.start();
+        }
         db = new LedgerDb(this);
         web = new WebView(this);
         android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
@@ -124,6 +129,7 @@ public class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
+        if(health!=null)health.stop();
         ready = false;
         web.removeJavascriptInterface("Ledger");
         web.destroy();
@@ -266,7 +272,10 @@ public class MainActivity extends Activity {
         try {
             if ("theme".equals(op)) bars();
             if ("demo".equals(op)) BillAssistService.demo(this);
-            if ("access".equals(op)) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            if ("access".equals(op)) {
+                if(health!=null)health.begin();
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            }
             if ("listener".equals(op)) startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
             if ("notify".equals(op)) {
                 Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -414,6 +423,7 @@ public class MainActivity extends Activity {
                 String val = o.optString("value","");
                 switch (op) {
                     case "load": return snapshot().toString();
+                    case "health": return AccessHealth.read(MainActivity.this,o.optBoolean("details")).toString();
                     case "catalog": return asset("categories.json");
                     case "cover":
                         return new JSONObject().put("photo",o.optBoolean("draft")?draftPhoto:coverData())
@@ -510,6 +520,10 @@ public class MainActivity extends Activity {
     public static class AutoLedgerNotificationService extends android.service.notification.NotificationListenerService {
         @Override public void onListenerConnected(){super.onListenerConnected();QuickNotificationHelper.show(this);}
         @Override public void onNotificationPosted(android.service.notification.StatusBarNotification sbn){
+            try { readNotification(sbn); }
+            catch(RuntimeException|LinkageError ex){AccessHealth.problem(this,"支付通知",ex);}
+        }
+        private void readNotification(android.service.notification.StatusBarNotification sbn){
             if(sbn==null||!PaymentReader.allowed(sbn.getPackageName()))return;
             android.app.Notification n=sbn.getNotification();
             if(n==null||n.extras==null||(n.flags & android.app.Notification.FLAG_GROUP_SUMMARY)!=0)return;

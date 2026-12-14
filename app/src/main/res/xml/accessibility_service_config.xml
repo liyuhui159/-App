@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone,com.unionpay,com.chinamworld.bocmbci,com.chinamworld.main,com.icbc,com.android.bankabc,cmb.pb,com.bankcomm.Bankcomm,com.pingan.bank,com.cib.cibmb,com.spdbccc.app,com.cmbchina.ccd.pluto.cmbActivity,com.psbc.mbank"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged|typeViewClicked"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagRetrieveInteractiveWindows"

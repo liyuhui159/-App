@@ -1,0 +1,117 @@
+package com.liyuhui.smartledger;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.database.ContentObserver;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.view.accessibility.AccessibilityManager;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Local diagnostic markers only. Never persist an event, receipt or other service names. */
+final class AccessHealth extends ContentObserver {
+    private static final String KEY=Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES;
+    private final Context app;
+    AccessHealth(Context c) {
+        super(new Handler(Looper.getMainLooper()));
+        app=c.getApplicationContext();
+    }
+    private static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences("access_health_221",Context.MODE_PRIVATE);
+    }
+    static void mark(Context c,String key) {
+        try { prefs(c).edit().putLong(key,System.currentTimeMillis()).apply(); }
+        catch(RuntimeException ignored) {}
+    }
+    static void problem(Context c,String stage,Throwable error) {
+        try {
+            SharedPreferences p=prefs(c);
+            long now=System.currentTimeMillis();
+            if(now-p.getLong("fault",0)<3000)return;
+            p.edit().putLong("fault",now).putString("detail",stage+" · "+error.getClass().getSimpleName()).apply();
+        } catch(RuntimeException ignored) {}
+    }
+    void start() {
+        try { app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(KEY),false,this); }
+        catch(RuntimeException ignored) {}
+    }
+    void stop() {
+        try { app.getContentResolver().unregisterContentObserver(this); }
+        catch(RuntimeException ignored) {}
+    }
+    void begin() {
+        mark(app,"attempt");
+        observe(app);
+    }
+    @Override public void onChange(boolean selfChange) { observe(app); }
+
+    // The installed application ID can differ from the service's Java package.
+    private static int enabled(Context c) {
+        ComponentName own=new ComponentName(c,BillAssistService.class);
+        try {
+            String raw=Settings.Secure.getString(c.getContentResolver(),KEY);
+            if(raw!=null) {
+                for(String item:raw.split(":"))
+                    if(own.equals(ComponentName.unflattenFromString(item)))return 1;
+                return 0;
+            }
+        } catch(RuntimeException ignored) {}
+        // A missing manager entry can also mean that binding has not finished.
+        try {
+            AccessibilityManager m=(AccessibilityManager)c.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            for(AccessibilityServiceInfo i:m.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+                ServiceInfo s=i.getResolveInfo().serviceInfo;
+                if(own.equals(new ComponentName(s.packageName,s.name)))return 1;
+            }
+        } catch(RuntimeException ignored) {}
+        return -1;
+    }
+    private static synchronized int observe(Context c) {
+        int value=enabled(c);
+        if(value>=0)try {
+            SharedPreferences p=prefs(c);
+            if(value!=p.getInt("last",-1))
+                p.edit().putInt("last",value).putLong(value==1?"on":"off",System.currentTimeMillis()).apply();
+        }catch(RuntimeException ignored){}
+        return value;
+    }
+    static JSONObject read(Context c,boolean details)throws JSONException {
+        int state=observe(c);
+        SharedPreferences p=prefs(c);
+        JSONObject j=new JSONObject().put("enabled",state).put("live",BillAssistService.connected());
+        for(String k:new String[]{"attempt","on","off","created","bound","unbound","destroyed","fault"})
+            j.put(k,p.getLong(k,0));
+        j.put("detail",p.getString("detail",""));
+        if(details && Build.VERSION.SDK_INT>=30)ExitReport.add(c,j);
+        return j;
+    }
+    private static class ExitReport {
+        static void add(Context c,JSONObject j)throws JSONException {
+            try {
+                ActivityManager m=(ActivityManager)c.getSystemService(Context.ACTIVITY_SERVICE);
+                for(ApplicationExitInfo e:m.getHistoricalProcessExitReasons(c.getPackageName(),0,8)) {
+                    if(!c.getPackageName().equals(e.getProcessName()))continue;
+                    String label;
+                    switch(e.getReason()) {
+                        case ApplicationExitInfo.REASON_CRASH: label="应用崩溃"; break;
+                        case ApplicationExitInfo.REASON_CRASH_NATIVE: label="原生崩溃"; break;
+                        case ApplicationExitInfo.REASON_ANR: label="应用无响应"; break;
+                        case ApplicationExitInfo.REASON_LOW_MEMORY: label="内存不足"; break;
+                        case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: label="启动失败"; break;
+                        default:continue;
+                    }
+                    j.put("exit",e.getTimestamp()).put("reason",label);
+                    break;
+                }
+            } catch(RuntimeException ignored) {}
+        }
+    }
+}

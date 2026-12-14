@@ -37,14 +37,26 @@ public class BillAssistService extends AccessibilityService {
     private int ink,muted,accent,fill;
     private static final ReviewGate gate=new ReviewGate();
 
+    @Override public void onCreate(){
+        super.onCreate();
+        AccessHealth.mark(this,"created");
+    }
     @Override protected void onServiceConnected(){
         super.onServiceConnected();
-        windows=(WindowManager)getSystemService(WINDOW_SERVICE);
         active=new WeakReference<>(this);
+        AccessHealth.mark(this,"bound");
     }
     static boolean connected(){return active.get()!=null;}
     @Override public void onInterrupt(){stopScanning();dismiss();}
+    @Override public boolean onUnbind(Intent intent){
+        if(active.get()==this)active.clear();
+        stopScanning();dismiss();main.removeCallbacksAndMessages(null);
+        windows=null;
+        AccessHealth.mark(this,"unbound");
+        return super.onUnbind(intent);
+    }
     @Override public void onDestroy(){
+        AccessHealth.mark(this,"destroyed");
         if(active.get()==this)active.clear();
         stopScanning();dismiss();main.removeCallbacksAndMessages(null);super.onDestroy();
     }
@@ -52,15 +64,25 @@ public class BillAssistService extends AccessibilityService {
     // This sample uses the same parser and overlay without writing a transaction.
     static void demo(Context c){
         BillAssistService s=active.get();
-        if(s==null){Toast.makeText(c,"请先开启灵犀记账 2.2 的无障碍服务",Toast.LENGTH_LONG).show();return;}
+        if(s==null){Toast.makeText(c,"支付识别尚未连接，请查看本机诊断",Toast.LENGTH_LONG).show();return;}
         if(s.card!=null&&!s.preview){s.toast("请先处理当前账单");return;}
-        if(!s.present(PaymentReader.parse("com.tencent.mm","支付成功\n待示例商家确认收款\n¥\n0\n.01\n完成",false),true))s.toast("弹窗未显示，请检查无障碍权限");
+        try {
+            if(!s.present(PaymentReader.parse("com.tencent.mm","支付成功\n待示例商家确认收款\n¥\n0\n.01\n完成",false),true))s.toast("弹窗未显示，请检查无障碍权限");
+        } catch(RuntimeException|LinkageError ex) {
+            AccessHealth.problem(c,"识别自测",ex);
+            s.toast("自测未完成，请查看本机诊断");
+        }
     }
     private void stopScanning(){
         scans.removeCallbacksAndMessages(null);
         scanning="";best=null;started=0;scanWindow=-1;
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent e){
+        if(active.get()!=this)return;
+        try { readPayment(e); }
+        catch(RuntimeException|LinkageError ex){stopScanning();AccessHealth.problem(this,"支付页面",ex);}
+    }
+    private void readPayment(AccessibilityEvent e){
         if(e==null||e.getPackageName()==null||e.isPassword())return;
         String pkg=e.getPackageName().toString();
         if(!PaymentReader.allowed(pkg))return;
@@ -88,7 +110,10 @@ public class BillAssistService extends AccessibilityService {
         if(!retry||best==null||(best.cents>0&&r.cents>0&&r.cents!=best.cents)){
             stopScanning();scanning=pkg;started=now;scanWindow=e.getWindowId();best=r;
             for(int delay:new int[]{180,490,980,1750,2650}){
-                scans.postDelayed(()->rescan(pkg,delay),delay);
+                scans.postDelayed(()->{
+                    try { rescan(pkg,delay); }
+                    catch(RuntimeException|LinkageError ex){stopScanning();AccessHealth.problem(this,"复核",ex);}
+                },delay);
             }
         }else best=prefer(best,r);
         if(best.cents>0&&now-started>=170)review(this,best);
@@ -207,7 +232,10 @@ public class BillAssistService extends AccessibilityService {
         return b;
     }
     private boolean present(PaymentReader.Receipt r,boolean sample){
-        if(windows==null||r==null)return false;
+        if(r==null)return false;
+        try { if(windows==null)windows=(WindowManager)getSystemService(WINDOW_SERVICE); }
+        catch(RuntimeException ex){AccessHealth.problem(this,"窗口",ex);return false;}
+        if(windows==null)return false;
         dismiss();preview=sample;
         dark=MainActivity.night(this);
         ink=dark?0xffe4e5ea:0xff202937;muted=dark?0xffb1b5bf:0xff627081;
@@ -259,7 +287,7 @@ public class BillAssistService extends AccessibilityService {
                 android.graphics.PixelFormat.TRANSLUCENT);
         lp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;lp.y=dp(18);
         card=body;
-        try{windows.addView(body,lp);}catch(RuntimeException ex){dismiss();return false;}
+        try{windows.addView(body,lp);}catch(RuntimeException ex){AccessHealth.problem(this,"弹窗",ex);dismiss();return false;}
         main.postDelayed(()->{if(card==body)dismiss();},30000L);
         return true;
     }

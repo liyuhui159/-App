@@ -151,16 +151,54 @@ function quickEditor(){
   </div><div class="reviewFooter">${button('close','取消','secondary')}<button class="primary center" type="submit">${icon('tick',19)}${q.sample?'完成自测':e.id?'保存修改':'确定记账'}</button></div>`;
  sheet(mode,`<form id="entry">${contents}</form>`);
 }
-function recognitionPanel(){
- const live=data.connected;
- return panel(`<div class="between"><h2>支付识别</h2><span class="row ${live?'in':'muted'}">${bullet(live?'var(--in)':'var(--soft)')} ${live?'服务已连接':'服务未连接'}</span></div>
- <p class="muted checkText">${live?'试用一笔模拟转账，检查金额、编辑和确认按钮。自测不会写入账本。':'在系统无障碍设置中开启「灵犀记账 2.2 · 支付识别」，返回这里即可自测。'}</p>
- <div class="row testActions">${button('system',live?'识别自测':'开启无障碍服务','primary grow',live?'demo':'access')}${button('recheck','重新检测','secondary')}</div>`);
+function serviceState(h){
+ const live=!!h.live;
+ const setting=h.enabled===1?'已开启':h.enabled===0?'未开启':'无法读取';
+ const changed=h.attempt>0 && h.on>=h.attempt && h.off>=h.on && h.enabled===0;
+ let info='请在系统中选择「灵犀记账 2.2.1 · 支付识别」，开启服务本身。授权后，应用可读取支持的支付应用中的页面文字。';
+ if(live)info='可用模拟转账检查弹窗和编辑流程。自测不会写入账本。';
+ else if(h.enabled===1)info='系统已开启，服务尚未连接。请稍等几秒，若仍未连接，可查看本机诊断。';
+ else if(changed)info='本次检测到开关先开启、后关闭。请查看本机诊断，核对服务有没有连接过。';
+ else if(h.attempt)info='当前未检测到服务连接。请核对所选版本及系统提示，或查看本机诊断。';
+ return `<div class="between"><h2>支付识别</h2>${button('diagnose','本机诊断 '+icon('right',15),'row healthLink')}</div>
+ <div class="healthGrid"><div>系统开关<strong>${setting}</strong></div><div>服务连接<strong class="${live?'in':''}">${live?'已连接':'未连接'}</strong></div></div>
+ <p class="muted checkText">${info}</p>
+ <div class="row testActions">${button('system',live?'识别自测':'无障碍设置','primary grow',live?'demo':'access')}${button('recheck','重新检测','secondary')}</div>`;
 }
-
+let watchHealth;
+function recognitionPanel(){
+ const h=api('health');
+ clearInterval(watchHealth);
+ watchHealth=setInterval(()=>{
+  const el=$('#healthCard');
+  if(!el){clearInterval(watchHealth);return}
+  if(document.hidden||!layer.hidden)return;
+  const content=serviceState(api('health'));
+  if(content!==last){el.innerHTML=content;last=content}
+ },1500);
+ let last=serviceState(h);
+ return panel(`<div id="healthCard">${last}</div>`);
+}
+function diagnose(){
+ const h=api('health',{details:true});
+ const line=(label,value)=>`<div class="between healthRow"><span class="muted">${esc(label)}</span><span>${esc(value)}</span></div>`;
+ const time=t=>t?timeText(t).replace('T',' ')+':'+pad(new Date(t).getSeconds()):'未记录';
+ const events=[['进入无障碍设置',h.attempt],['观察到开启',h.on],['观察到关闭',h.off],['服务创建',h.created],['连接成功',h.bound],['解除连接',h.unbound],['服务销毁',h.destroyed]]
+  .filter(([,t])=>t>0&&(!h.attempt||t>=h.attempt)).sort((a,b)=>a[1]-b[1]);
+ const summary=h.live?'已连接':h.enabled===1?'已开启，尚未连接':h.enabled===0?'开关未开启':'未连接，开关状态未知';
+ sheet('本机诊断',`<div class="healthReport">
+ ${line('支付识别 2.2.1',summary)}
+ <p class="muted">${h.attempt?'从应用最近一次打开系统设置起':'本机最近记录'}，每项仅保留最后一次时间。未记录的变化可能未被系统通知。</p>
+ ${events.map(([label,t])=>line(label,time(t))).join('')||'<p>暂无服务记录</p>'}
+ ${h.fault?line('最近处理异常',h.detail)+line('异常时间',time(h.fault)):''}
+ ${h.exit?line('应用历史退出',h.reason)+line('退出时间',time(h.exit))+'<p class="muted">此记录可能来自旧版本或其他功能，无法单独证明开关关闭的原因。</p>':''}
+ </div><p class="muted checkText">诊断仅保存在本机，不记录页面内容或支付金额。</p>
+ ${!h.live?`<p class="checkText">如系统提示设置受限，请核对应用信息。也可以只用支付通知辅助记账，需要通知使用权并允许应用发送通知，仅支持含有效账单内容的通知。</p>${option('system','应用信息','notify')}${option('system','通知使用权','listener')}`:''}
+ ${button('close','完成','primary healthDone')}`);
+}
 function settings(){
  return recognitionPanel()+panel(option('background','卡片背景')+option('theme','外观模式','',themed[data.theme])+option('review','识别后提醒方式','',data.review==='overlay'?'底部弹窗':'通知栏确认')+
- option('system','应用通知权限','notify')+option('system','通知使用权','listener')+option('system','无障碍服务','access')+
+ option('system','应用信息与通知权限','notify')+option('system','通知使用权','listener')+option('system','无障碍服务','access')+
  option('system','刷新今日收支通知','refresh'),'flush')+
  panel(option('import','智能导入')+option('csv','导出全部流水 CSV')+option('cleanup','检查误识别的通知'),'flush')+
  '<p class="muted">账本保存在本机。无障碍服务用于识别支付结果。通知使用权可辅助核对部分支付通知，确认后才记账。</p>';
@@ -616,7 +654,7 @@ const actions={
  background:()=>openBackground(),choosePhoto:()=>api('choosePhoto'),
  restore:()=>openBackground({focus:50,shade:40}),applyCover:saveCover,
  close:closeSheet,back:()=>go(['wallet','pending'].includes(page)?'accounts':'home'),
- recheck:()=>{load();render()}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
+ diagnose,recheck:()=>{render();tip('已重新检测')}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
  theme,setTheme:v=>persist('theme',{value:v}),
  review:()=>sheet('识别提醒',option('setReview','底部弹窗','overlay')+option('setReview','通知栏确认','notification')),
  setReview:v=>persist('review',{value:v},'已保存'),system:v=>{api(v);if(v==='refresh')tip('已刷新')},
