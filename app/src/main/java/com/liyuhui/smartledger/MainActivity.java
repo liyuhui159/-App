@@ -24,6 +24,15 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private WebView web;
+    protected JSONObject reviewInfo() throws JSONException {return null;}
+    private boolean quick(){return this instanceof QuickEntryActivity;}
+    private boolean submitted;
+    private void exitQuick(boolean saved){
+        runOnUiThread(()->{
+            if(saved)Toast.makeText(this,"已保存到账本",Toast.LENGTH_SHORT).show();
+            finish();
+        });
+    }
     private LedgerDb db;
     private SharedPreferences prefs;
     private String export;
@@ -47,7 +56,7 @@ public class MainActivity extends Activity {
     }
     private void bars() {
         boolean dark = night(this);
-        int bg = dark ? 0xff10141b : 0xfff1f4f8;
+        int bg = quick()?0x00000000:dark ? 0xff10141b : 0xfff1f4f8;
         web.setBackgroundColor(bg);
         ((View)web.getParent()).setBackgroundColor(bg);
         getWindow().setStatusBarColor(bg);
@@ -100,13 +109,13 @@ public class MainActivity extends Activity {
                 .replace("/*LOGIC*/",asset("ledger.js"));
             web.loadDataWithBaseURL("https://ledger.invalid/",html,"text/html","UTF-8",null);
         } catch(IOException e) { throw new IllegalStateException(e); }
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        if (!quick() && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},33);
     }
     @Override protected void onResume() {
         super.onResume();
-        if (web != null && ready) web.evaluateJavascript("window.refreshLedger && refreshLedger()",null);
-        QuickNotificationHelper.show(this);
+        if (!quick() && web != null && ready) web.evaluateJavascript("window.refreshLedger && refreshLedger()",null);
+        if(!quick())QuickNotificationHelper.show(this);
     }
     @Override public void onBackPressed() {
         if (!ready) { finish(); return; }
@@ -256,6 +265,7 @@ public class MainActivity extends Activity {
     private void systemAction(String op, String value) {
         try {
             if ("theme".equals(op)) bars();
+            if ("demo".equals(op)) BillAssistService.demo(this);
             if ("access".equals(op)) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             if ("listener".equals(op)) startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
             if ("notify".equals(op)) {
@@ -313,6 +323,7 @@ public class MainActivity extends Activity {
             .put("accounts",rows(sql,"SELECT * FROM wallets ORDER BY rowid"))
             .put("transfers",rows(sql,"SELECT * FROM transfers ORDER BY time DESC,id DESC"))
             .put("budgets",rows(sql,"SELECT *, CAST(ROUND(amount*100) AS INTEGER) cents FROM budgets"))
+            .put("quick",reviewInfo()).put("connected",BillAssistService.connected())
             .put("charts",new JSONObject(prefs.getString("charts","{}")))
             .put("theme",prefs.getString("theme","auto")).put("dark",night(this))
             .put("hidden",prefs.getBoolean("hidden",false)).put("review",reviewMode(this))
@@ -338,6 +349,16 @@ public class MainActivity extends Activity {
         if (id==0) sql.insertOrThrow("entries",null,v);
         else if (sql.update("entries",v,"id=?",new String[]{""+id})!=1) throw new JSONException("missing");
     }
+    private void writeTransfer(SQLiteDatabase sql,JSONObject o) throws JSONException {
+        String src=o.getString("src"),dest=o.getString("dest");
+        long cents=amount(o,"cents",false);
+        if(src.isEmpty()||dest.isEmpty()||src.equals(dest)||cents==0)throw new JSONException("transfer");
+        for(String account:new String[]{src,dest})
+            sql.execSQL("INSERT OR IGNORE INTO wallets(name,kind) VALUES (?,?)",new Object[]{account,"其他账户"});
+        ContentValues v=new ContentValues();
+        v.put("src",src); v.put("dest",dest); v.put("cents",cents); v.put("time",o.getLong("time"));
+        sql.insertOrThrow("transfers",null,v);
+    }
     private void mutate(String op, JSONObject o) throws JSONException {
         SQLiteDatabase sql = db.getWritableDatabase();
         ContentValues v = new ContentValues();
@@ -349,7 +370,11 @@ public class MainActivity extends Activity {
                     break;
                 case "batch":
                     JSONArray list = o.getJSONArray("list");
-                    for(int i=0;i<list.length();i++) writeEntry(sql,list.getJSONObject(i));
+                    for(int i=0;i<list.length();i++){
+                        JSONObject item=list.getJSONObject(i);
+                        if("转账".equals(item.optString("type")))writeTransfer(sql,item);
+                        else writeEntry(sql,item);
+                    }
                     break;
                 case "delete": case "undoTransfer":
                     sql.delete("delete".equals(op) ? "entries":"transfers","id=?",new String[]{""+o.getLong("id")});
@@ -366,11 +391,7 @@ public class MainActivity extends Activity {
                     } else sql.insertOrThrow("wallets",null,v);
                     break;
                 case "transfer":
-                    String src=o.getString("src"), dest=o.getString("dest");
-                    long cents=amount(o,"cents",false);
-                    if(src.equals(dest)||cents==0) throw new JSONException("transfer");
-                    v.put("src",src); v.put("dest",dest); v.put("cents",cents); v.put("time",o.getLong("time"));
-                    sql.insertOrThrow("transfers",null,v);
+                    writeTransfer(sql,o);
                     break;
                 case "budget":
                     long budget=amount(o,"cents",false);
@@ -413,7 +434,23 @@ public class MainActivity extends Activity {
                         else prefs.edit().putString("period".equals(op) ? KEY_CHART_PERIOD : "theme",val).apply();
                         if ("theme".equals(op)) runOnUiThread(() -> systemAction(op,val));
                         break;
-                    case "choosePhoto": case "access": case "listener": case "notify": case "refresh": case "csv": case "pick":
+                    case "exitQuick":
+                        if(quick()) exitQuick(false);
+                        break;
+                    case "save":
+                        if(!quick()){mutate(op,o);break;}
+                        if(submitted)break;
+                        if(getIntent().getBooleanExtra("sample",false)){
+                            submitted=true;
+                            runOnUiThread(()->{
+                                Toast.makeText(MainActivity.this,"测试完成，未写入账本",Toast.LENGTH_SHORT).show();
+                                finish();
+                            });
+                        }else{
+                            mutate(op,o);submitted=true;exitQuick(true);
+                        }
+                        break;
+                    case "demo": case "choosePhoto": case "access": case "listener": case "notify": case "refresh": case "csv": case "pick":
                         runOnUiThread(() -> systemAction(op,val)); break;
                     default: mutate(op,o);
                 }
@@ -422,7 +459,7 @@ public class MainActivity extends Activity {
         }
     }
     public static String iconForCategory(String c) { if ("餐饮".equals(c)) return "🍜"; if ("交通".equals(c)) return "🚗"; if ("购物".equals(c)) return "🛍️"; if ("住房".equals(c)) return "🏠"; if ("学习".equals(c)) return "📚"; if ("医疗".equals(c)) return "💊"; if ("娱乐".equals(c)) return "🎮"; if ("通讯".equals(c)) return "📱"; if ("人情".equals(c)) return "🧧"; if ("工资".equals(c)) return "💼"; if ("退款".equals(c)) return "↩️"; return "📌"; }
-    public static class Entry { public long id; public double amount; public String type = "支出"; public String sub = ""; public String category = "其他"; public String account = "其他"; public String note = ""; public String source = "手动记账"; public long time = System.currentTimeMillis(); }
+    public static class Entry { public long id; public double amount; public String type = "支出"; public String merchant = ""; public String sub = ""; public String category = "其他"; public String account = "其他"; public String note = ""; public String source = "手动记账"; public long time = System.currentTimeMillis(); }
     public static class SmartParser {
         public static List<Entry> parse(String raw) { List<Entry> result = new ArrayList<>(); if (raw == null) return result; for (String line : raw.split("\\n|；|;。")) { Entry e = parseOne(line.trim()); if (e != null) result.add(e); } return result; }
         public static Entry parseOne(String line) { if (line == null || line.trim().isEmpty()) return null; double chosen = 0; Matcher money = Pattern.compile("[¥￥]?\\s*([-+]?\\d+(?:\\.\\d{1,2})?)\\s*(?:元)?").matcher(line.replace(",", "").replaceAll("20[0-9]{2}[-/年][0-9]{1,2}[-/月][0-9]{1,2}日?|[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?", " ")); while (money.find()) { double v = Math.abs(toDouble(money.group(1))); if (v > 0 && v < 100000000) { chosen = v; break; } } if (chosen <= 0) return null; Entry e = new Entry(); e.amount = chosen; e.type = inferType(line); e.category = inferCategory(line, e.type); e.account = inferAccount(line); e.note = cleanNote(line); e.source = "智能解析"; e.time = inferDate(line); return e; }
@@ -465,10 +502,27 @@ public class MainActivity extends Activity {
             }
             return list.toArray(new String[0]);
         }
-        public long insert(Entry e) { ContentValues v = new ContentValues(); v.put("sub",e.sub); v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time); return getWritableDatabase().insert("entries", null, v); }
+        public long insert(Entry e) { ContentValues v = new ContentValues(); v.put("sub",e.sub); v.put("merchant",e.merchant); v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time); return getWritableDatabase().insert("entries", null, v); }
         public List<Entry> listEntries(int limit, String query, String type) { List<Entry> list = new ArrayList<>(); StringBuilder where = new StringBuilder("1=1"); List<String> args = new ArrayList<>(); if (query != null && !query.isEmpty()) { where.append(" AND (note LIKE ? OR category LIKE ? OR account LIKE ?)"); String q = "%" + query + "%"; args.add(q); args.add(q); args.add(q); } if (type != null && !"全部".equals(type)) { where.append(" AND type=?"); args.add(type); } Cursor c = getReadableDatabase().query("entries", null, where.toString(), args.toArray(new String[0]), null, null, "time DESC, id DESC", String.valueOf(limit)); while (c.moveToNext()) list.add(readEntry(c)); c.close(); return list; }
         private Entry readEntry(Cursor c) { Entry e = new Entry(); e.id = c.getLong(c.getColumnIndexOrThrow("id")); e.amount = c.getDouble(c.getColumnIndexOrThrow("amount")); e.type = c.getString(c.getColumnIndexOrThrow("type")); e.category = c.getString(c.getColumnIndexOrThrow("category")); e.account = c.getString(c.getColumnIndexOrThrow("account")); e.note = c.getString(c.getColumnIndexOrThrow("note")); e.source = c.getString(c.getColumnIndexOrThrow("source")); e.time = c.getLong(c.getColumnIndexOrThrow("time")); return e; }
         public void setBudget(String month, String category, double amount) { ContentValues v = new ContentValues(); v.put("month", month); v.put("category", category); v.put("amount", amount); getWritableDatabase().insertWithOnConflict("budgets", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
     }
-    public static class AutoLedgerNotificationService extends android.service.notification.NotificationListenerService { @Override public void onListenerConnected(){ super.onListenerConnected(); QuickNotificationHelper.show(this); } @Override public void onNotificationPosted(android.service.notification.StatusBarNotification sbn){ if(sbn==null || sbn.getNotification()==null || sbn.getNotification().extras==null)return; String pkg=sbn.getPackageName()==null?"":sbn.getPackageName().toLowerCase(Locale.ROOT); CharSequence title=sbn.getNotification().extras.getCharSequence("android.title"); CharSequence text=sbn.getNotification().extras.getCharSequence("android.text"); CharSequence big=sbn.getNotification().extras.getCharSequence("android.bigText"); String raw=(title==null?"":title.toString())+" "+(text==null?"":text.toString())+" "+(big==null?"":big.toString()); if(!isPayPackage(pkg) || !looksLikePayment(raw)) return; Entry e=SmartParser.parseOne(raw); if(e==null)return; e.source="通知自动记账"; if("其他".equals(e.account)) e.account=accountFromPackage(pkg); if("其他".equals(e.category)) e.category=SmartParser.inferCategory(raw,e.type); new LedgerDb(this).insert(e); QuickNotificationHelper.show(this); } private boolean isPayPackage(String p){ return p.contains("tencent.mm") || p.contains("alipay") || p.contains("unionpay") || p.contains("bank") || p.contains("cmb") || p.contains("icbc") || p.contains("ccb") || p.contains("abc") || p.contains("boc"); } private boolean looksLikePayment(String s){ if(s==null)return false; boolean money=s.contains("¥")||s.contains("元")||s.contains("金额")||s.matches(".*(?:支付|付款|消费|收款|到账|退款|转账|红包).*[0-9]+(?:\\.[0-9]{1,2})?.*"); boolean word=s.contains("支付")||s.contains("付款")||s.contains("消费")||s.contains("收款")||s.contains("到账")||s.contains("退款")||s.contains("转账")||s.contains("红包")||s.contains("订单"); boolean bad=s.contains("Bytes/s")||s.contains("KiB/s")||s.contains("VPN")||s.contains("HUAWEI WATCH")||s.contains("已连接")||s.contains("US -"); return money && word && !bad; } private String accountFromPackage(String p){ if(p.contains("tencent.mm"))return "微信"; if(p.contains("alipay"))return "支付宝"; return "银行卡"; }}
+    public static class AutoLedgerNotificationService extends android.service.notification.NotificationListenerService {
+        @Override public void onListenerConnected(){super.onListenerConnected();QuickNotificationHelper.show(this);}
+        @Override public void onNotificationPosted(android.service.notification.StatusBarNotification sbn){
+            if(sbn==null||!PaymentReader.allowed(sbn.getPackageName()))return;
+            android.app.Notification n=sbn.getNotification();
+            if(n==null||n.extras==null||(n.flags & android.app.Notification.FLAG_GROUP_SUMMARY)!=0)return;
+            CharSequence caption=n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE);
+            String title=caption==null?"":caption.toString();
+            CharSequence body=n.extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT);
+            if(body==null||body.length()==0)body=n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT);
+            if(body==null)return;
+            if("com.tencent.mm".equals(sbn.getPackageName()) && !title.contains("微信支付")
+                    && !title.contains("微信收款") && !title.contains("微信转账")
+                    && !body.toString().startsWith("微信支付"))return;
+            PaymentReader.Receipt receipt=PaymentReader.parse(sbn.getPackageName(),title+"\n"+body,true);
+            if(receipt!=null)BillAssistService.review(this,receipt);
+        }
+    }
 }

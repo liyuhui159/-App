@@ -88,7 +88,7 @@ function sheet(title,html,back=null){
  sheetBack=back;layer.hidden=false;document.body.style.overflow='hidden';
  layer.innerHTML=`<div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="between"><h2>${esc(title)}</h2>${ico('close','close','关闭')}</div>${html}</div>`;
 }
-function closeSheet(){dismissPick();layer.hidden=true;layer.innerHTML='';sheetBack=null;document.body.style.overflow=''}
+function closeSheet(){dismissPick();if(data&&data.quick){api("exitQuick");return}layer.hidden=true;layer.innerHTML='';sheetBack=null;document.body.style.overflow=''}
 function goBack(){
  if(!pop.hidden){dismissPick();return true}
  if(!layer.hidden){const fn=sheetBack;closeSheet();if(fn)fn();return true}
@@ -119,7 +119,7 @@ function render(){
  nav.innerHTML='<div class="navin">'+['home','accounts','stats'].map((p,i)=>button('go',`<span>${icon(['home','wallet','stats'][i],24)}</span>`,active===p?'active':'',p,['首页','账户','统计'][i])).join('')+'</div>';
  main.innerHTML=({accounts,stats,home,records,budget,settings,wallet,pending})[page]();
 }
-function refreshLedger(){load();if(layer.hidden)render()}
+function refreshLedger(){if(data&&data.quick)return;load();if(layer.hidden)render()}
 function menu(){
  sheet('灵犀记账',option('go','交易流水','records')+option('go','账户管理','accounts')+option('go','收支统计','stats')+
  option('go','分类预算','budget')+option('import','智能导入')+option('csv','导出全部流水 CSV')+
@@ -128,12 +128,42 @@ function menu(){
 function theme(){
  sheet('外观模式',Object.keys(themed).map(k=>option('setTheme',themed[k],k,data.theme===k?icon('tick'):'')).join(''));
 }
+function quickEditor(){
+ const q=data.quick;
+ const e=q.id?data.entries.find(x=>x.id===q.id):q;
+ if(!e){tip('该笔流水已不存在');api('exitQuick');return}
+ document.documentElement.classList.add('reviewing');
+ const mode=q.sample?'识别自测':q.id?'编辑账目':q.source==='支付识别'?'核对账单':'快捷记账';
+ const title=q.sample?'模拟账单，不会保存':q.source==='支付识别'?(q.cents?'已识别金额':'请补充金额'):'灵犀记账';
+ const extra=grid([['标签','tag'],['角色','role'],['商家','merchant']].map(([t,k])=>field(t,input(k,e[k],'maxlength="48" placeholder="可选"'))).join(''))+
+  `<label class="row" id="pending" style="display:${e.type==='收入'?'none':'flex'}"><input type="checkbox" name="pending" ${e.pending?'checked':''}>待报销</label>`;
+ const contents=`<div class="reviewScroll">
+   <div class="reviewMoney">
+    <div class="between"><span class="row">${icon('yuan',17)} 账单金额</span><small class="row">${icon(q.cents?'tick':'note',15)} ${title}</small></div>
+    <label class="row"><strong>¥</strong>${input('cents',e.cents?dec(e.cents):'','inputmode="decimal" placeholder="0.00" aria-label="账单金额" maxlength="15" required')}</label>
+   </div>
+   ${grid(field('收支类型',select('type',['支出','收入'],e.type))+field('账户',select('account',names(),e.account)))}
+   ${grid(field('大类',select('category',Array.from(new Set(categories.concat(e.category||[]))),e.category))+field('小类',select('sub',[e.sub||''],e.sub||'',e.category)))}
+   ${field('备注',input('note',e.note,'placeholder="补充备注"'))}
+   ${field('日期与时间',input('when',timeText(e.time||Date.now()),'type="datetime-local" required'))}
+   <details><summary class="row">${icon('tag',17)} 更多信息 ${icon('down',15)}</summary>${extra}</details>
+   ${e.id?input('id',e.id,'type="hidden"'):''}
+  </div><div class="reviewFooter">${button('close','取消','secondary')}<button class="primary center" type="submit">${icon('tick',19)}${q.sample?'完成自测':e.id?'保存修改':'确定记账'}</button></div>`;
+ sheet(mode,`<form id="entry">${contents}</form>`);
+}
+function recognitionPanel(){
+ const live=data.connected;
+ return panel(`<div class="between"><h2>支付识别</h2><span class="row ${live?'in':'muted'}">${bullet(live?'var(--in)':'var(--soft)')} ${live?'服务已连接':'服务未连接'}</span></div>
+ <p class="muted checkText">${live?'试用一笔模拟转账，检查金额、编辑和确认按钮。自测不会写入账本。':'在系统无障碍设置中开启「灵犀记账 2.2 · 支付识别」，返回这里即可自测。'}</p>
+ <div class="row testActions">${button('system',live?'识别自测':'开启无障碍服务','primary grow',live?'demo':'access')}${button('recheck','重新检测','secondary')}</div>`);
+}
+
 function settings(){
- return panel(option('background','卡片背景')+option('theme','外观模式','',themed[data.theme])+option('review','识别后提醒方式','',data.review==='overlay'?'底部弹窗':'通知栏确认')+
+ return recognitionPanel()+panel(option('background','卡片背景')+option('theme','外观模式','',themed[data.theme])+option('review','识别后提醒方式','',data.review==='overlay'?'底部弹窗':'通知栏确认')+
  option('system','应用通知权限','notify')+option('system','通知使用权','listener')+option('system','无障碍服务','access')+
  option('system','刷新今日收支通知','refresh'),'flush')+
  panel(option('import','智能导入')+option('csv','导出全部流水 CSV')+option('cleanup','检查误识别的通知'),'flush')+
- '<p class="muted">账本保存在本机。通知使用权可读取支付通知，无障碍服务可识别支付页面。请按需开启。</p>';
+ '<p class="muted">账本保存在本机。无障碍服务用于识别支付结果。通知使用权可辅助核对部分支付通知，确认后才记账。</p>';
 }
 function pencils(){
  const pencil=(id,x,y,flip,c1,c2,c3,lead)=>`<defs>
@@ -338,7 +368,7 @@ function stats(){
  const months=Array.from({length:6},(_,i)=>shifted(month,i-5));
  const monthsData=months.map(m=>{
   const list=data.entries.filter(e=>e.month===m);
-  const inc=sum(list.filter(e=>sign(e)>0)), exp=sum(list.filter(e=>sign(e)<0));
+  const inc=sum(list.filter(e=>sign(e)>0)), exp=sum(list.filter(e=>e.type==='支出'));
   return {key:m,name:Number(m.slice(5))+'月',values:[exp,inc,inc-exp]};
  });
  const totals=monthsData[5].values;
@@ -586,7 +616,7 @@ const actions={
  background:()=>openBackground(),choosePhoto:()=>api('choosePhoto'),
  restore:()=>openBackground({focus:50,shade:40}),applyCover:saveCover,
  close:closeSheet,back:()=>go(['wallet','pending'].includes(page)?'accounts':'home'),
- menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
+ recheck:()=>{load();render()}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
  theme,setTheme:v=>persist('theme',{value:v}),
  review:()=>sheet('识别提醒',option('setReview','底部弹窗','overlay')+option('setReview','通知栏确认','notification')),
  setReview:v=>persist('review',{value:v},'已保存'),system:v=>{api(v);if(v==='refresh')tip('已刷新')},
@@ -679,6 +709,14 @@ document.addEventListener('submit',event=>{
     o.pending=o.type==='支出'&&f.elements.pending.checked?1:0;
     o.time=old&&timeText(old.time)===o.when?old.time:new Date(o.when).getTime();
     if(!Number.isFinite(o.time))throw Error('请选择日期');
+    if(data.quick){
+     if(f.dataset.saved==='1')break;
+     o.source=old?old.source:data.quick.source;
+     if(!old&&timeText(data.quick.time)===o.when)o.time=data.quick.time;
+     api('save',o);
+     f.dataset.saved='1';f.querySelector('[type=submit]').disabled=true;
+     break;
+    }
     if(page==='home')month=monthOf(o.time);
     persist('save',o,'已保存');break;
    }
@@ -704,7 +742,7 @@ document.addEventListener('submit',event=>{
   }
  }catch(err){tip(err.message)}
 });
-try{catalog=api('catalog');cover=api('cover');load();render()}catch(err){main.textContent='账本读取失败，请重新打开应用。'+err.message}
+try{catalog=api('catalog');load();if(data.quick)quickEditor();else{cover=api('cover');render()}}catch(err){main.textContent='账本读取失败，请重新打开应用。'+err.message}
 
 
 // The original Android exporter uses ISO dates and quoted, potentially multiline notes.
@@ -731,26 +769,27 @@ function readCsv(text){
   const head=rows.shift()||[],legacy=head.join(',')==='date,type,category,account,amount,note,source';
   if(!legacy&&head.join(',')!=='时间,类型,大类,账户,金额,备注,来源,小类,标签,角色,商家,待报销,转入账户')
    throw Error('请选择灵犀记账导出的 UTF-8 CSV');
-  const signature=e=>JSON.stringify([day(e.time),e.type,e.category,e.account,e.cents,e.note||'']);
+  const signature=e=>e.type==='转账'?JSON.stringify([timeText(e.time),e.src,e.dest,e.cents]):JSON.stringify([legacy?day(e.time):timeText(e.time),e.type,e.category,e.account,e.cents,e.note||'']);
   const count=new Map();
-  for(const e of data.entries){const k=signature(e);count.set(k,(count.get(k)||0)+1)}
+  for(const e of data.entries.concat(data.transfers.map(x=>({...x,type:'转账'})))){const k=signature(e);count.set(k,(count.get(k)||0)+1)}
   const list=[];let duplicates=0,skipped=0;
   for(const row of rows){
    if(row.length!==head.length){skipped++;continue}
    const [date,type,category,account,value,note,source,sub,tag,role,merchant,pending]=row;
-   if(!['支出','收入'].includes(type)||!account||!category||!Number.isFinite(+value)||+value<=0||+value>999999999999){skipped++;continue}
+   const move=!legacy&&type==='转账'&&row[12]&&account!==row[12];
+   if((!move&&(!['支出','收入'].includes(type)||!category))||!account||!Number.isFinite(+value)||+value<=0||+value>999999999999){skipped++;continue}
    const time=new Date(date.length===10?date+'T12:00:00':date.replace(' ','T')).getTime();
    if(!Number.isFinite(time)||day(time)!==date.slice(0,10)){skipped++;continue}
-   const e={time,type,category,account,cents:Math.round(+value*100),note,source:source||'CSV 导入',sub,tag,role,merchant,pending:pending==='是'?1:0};
+   const e=move?{type,time,src:account,dest:row[12],cents:Math.round(+value*100)}:{time,type,category,account,cents:Math.round(+value*100),note,source:source||'CSV 导入',sub,tag,role,merchant,pending:pending==='是'?1:0};
    const k=signature(e);
    if(count.get(k)>0){count.set(k,count.get(k)-1);duplicates++;continue}
    list.push(e);
   }
   migrating=true;imported=list;
-  const info=`<p>可导入 ${list.length} 笔，已跳过 ${duplicates} 笔重复记录及 ${skipped} 行转账或无效数据。</p>
-  <p class="muted">只迁移收入与支出。请核对金额后确认。</p><hr>`;
-  sheet('CSV 导入核对',info+list.slice(0,4).map(e=>`<p>${day(e.time)}　${esc(e.category)}　${e.type} ${fmt(e.cents)}</p>`).join('')+
-  '<hr>支出 '+fmt(sum(list.filter(e=>sign(e)<0)))+'　收入 '+fmt(sum(list.filter(e=>sign(e)>0)))+
+  const info=`<p>可导入 ${list.length} 笔，已跳过 ${duplicates} 笔重复记录及 ${skipped} 行无效数据。</p>
+  <p class="muted">含 ${list.filter(e=>e.type==='转账').length} 笔账户转账。期初余额、额度和预算需另行设置。</p><hr>`;
+  sheet('CSV 导入核对',info+list.slice(0,4).map(e=>`<p>${day(e.time)}　${esc(e.type==='转账'?e.src+' → '+e.dest:e.category)}　${e.type} ${fmt(e.cents)}</p>`).join('')+
+  '<hr>支出 '+fmt(sum(list.filter(e=>e.type==='支出')))+'　收入 '+fmt(sum(list.filter(e=>sign(e)>0)))+
   (list.length?'<div class="actions">'+button('close','取消','secondary')+button('batch','确认导入','primary')+'</div>':''));
  }catch(e){tip(e.message)}
 }

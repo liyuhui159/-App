@@ -11,7 +11,7 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.liyuhui.smartledger.MainActivity"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -20,16 +20,18 @@
         </activity>
 
         <activity
-            android:name=".QuickEntryActivity"
+            android:name="com.liyuhui.smartledger.QuickEntryActivity"
             android:exported="false"
+            android:taskAffinity="${applicationId}.review"
+            android:excludeFromRecents="true"
             android:theme="@style/DialogActivityTheme" />
 
         <activity
-            android:name=".EntryDetailActivity"
+            android:name="com.liyuhui.smartledger.EntryDetailActivity"
             android:exported="false" />
 
         <receiver
-            android:name=".QuickBootReceiver"
+            android:name="com.liyuhui.smartledger.QuickBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -38,7 +40,7 @@
         </receiver>
 
         <service
-            android:name=".MainActivity$AutoLedgerNotificationService"
+            android:name="com.liyuhui.smartledger.MainActivity$AutoLedgerNotificationService"
             android:label="@string/notification_listener_name"
             android:exported="true"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -48,7 +50,7 @@
         </service>
 
         <service
-            android:name=".BillAssistService"
+            android:name="com.liyuhui.smartledger.BillAssistService"
             android:label="@string/accessibility_service_name"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

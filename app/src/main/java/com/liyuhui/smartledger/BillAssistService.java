@@ -1,15 +1,17 @@
 package com.liyuhui.smartledger;
 
 import android.accessibilityservice.AccessibilityService;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import java.util.List;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
@@ -18,189 +20,256 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import java.util.HashSet;
-import java.util.List;
+import java.lang.ref.WeakReference;
 import java.util.Locale;
-import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class BillAssistService extends AccessibilityService {
-    private static final int MAX_LEN = 2600;
-    private static final long REPEAT_MS = 30000L;
-    private static final long PENDING_MS = 180000L;
-    private static final long EVENT_THROTTLE_MS = 220L;
-    private static final int OVERLAY_WIDTH_DP = 348;
+    private static volatile WeakReference<BillAssistService> active=new WeakReference<>(null);
+    private final Handler main=new Handler(Looper.getMainLooper());
+    private final Handler scans=new Handler(Looper.getMainLooper());
+    private WindowManager windows;
+    private View card;
+    private long lastScan, started;
+    private String scanning="";
+    private int scanWindow=-1;
+    private PaymentReader.Receipt best;
+    private boolean dark,preview;
+    private int ink,muted,accent,fill;
+    private static final ReviewGate gate=new ReviewGate();
 
-    private long lastEventAt = 0L;
-    private long lastProbeAt = 0L;
-    private String lastShortText = "";
-    private String lastOverlayKey = "";
-    private WindowManager overlayManager;
-    private View overlayView;
-    private float overlayDownX;
-    private float overlayDownY;
-    private int overlayStartX;
-    private int overlayStartY;
+    @Override protected void onServiceConnected(){
+        super.onServiceConnected();
+        windows=(WindowManager)getSystemService(WINDOW_SERVICE);
+        active=new WeakReference<>(this);
+    }
+    static boolean connected(){return active.get()!=null;}
+    @Override public void onInterrupt(){stopScanning();dismiss();}
+    @Override public void onDestroy(){
+        if(active.get()==this)active.clear();
+        stopScanning();dismiss();main.removeCallbacksAndMessages(null);super.onDestroy();
+    }
 
-    @Override protected void onServiceConnected() { super.onServiceConnected(); QuickNotificationHelper.show(this); }
-
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) return;
-        String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-        if (!isPayRelatedPackage(pkg)) return;
-
-        String eventText = readEventText(event);
-        long now = System.currentTimeMillis();
-
-        if (isSuccessKeyword(eventText) || isRedPacketKeyword(eventText)) {
-            handleSuccessFast(pkg, eventText);
-            return;
+    // This sample uses the same parser and overlay without writing a transaction.
+    static void demo(Context c){
+        BillAssistService s=active.get();
+        if(s==null){Toast.makeText(c,"请先开启灵犀记账 2.2 的无障碍服务",Toast.LENGTH_LONG).show();return;}
+        if(s.card!=null&&!s.preview){s.toast("请先处理当前账单");return;}
+        if(!s.present(PaymentReader.parse("com.tencent.mm","支付成功\n待示例商家确认收款\n¥\n0\n.01\n完成",false),true))s.toast("弹窗未显示，请检查无障碍权限");
+    }
+    private void stopScanning(){
+        scans.removeCallbacksAndMessages(null);
+        scanning="";best=null;started=0;scanWindow=-1;
+    }
+    @Override public void onAccessibilityEvent(AccessibilityEvent e){
+        if(e==null||e.getPackageName()==null||e.isPassword())return;
+        String pkg=e.getPackageName().toString();
+        if(!PaymentReader.allowed(pkg))return;
+        final int kind=e.getEventType();
+        if(kind!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && kind!=AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                && kind!=AccessibilityEvent.TYPE_WINDOWS_CHANGED && kind!=AccessibilityEvent.TYPE_VIEW_CLICKED)return;
+        StringBuilder detail=new StringBuilder();
+        for(CharSequence line:e.getText())append(detail,line);
+        append(detail,e.getContentDescription());
+        String event=detail.toString();
+        long now=SystemClock.elapsedRealtime();
+        boolean signal=PaymentReader.status(event);
+        boolean retry=scanning.equals(pkg)&&now-started<2900&&scanWindow==e.getWindowId();
+        if(!signal&&!retry&&kind==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED&&now-lastScan<170)return;
+        lastScan=now;
+        String surface=visibleReceipt(pkg,signal||retry);
+        PaymentReader.Receipt current=PaymentReader.parse(pkg,surface,false);
+        PaymentReader.Receipt hint=signal?PaymentReader.parse(pkg,event,false):null;
+        PaymentReader.Receipt r=prefer(current,hint);
+        if(r==null&&retry&&best!=null&&best.cents==0&&event.matches("(?s)\\s*[¥￥]?\\s*\\d{1,8}[.．]\\d{1,2}\\s*元?\\s*")){
+            PaymentReader.Receipt amount=PaymentReader.parse(pkg,"支付成功\n"+event,false);
+            if(amount!=null)r=withAmount(best,amount);
         }
-
-        if (eventText.equals(lastShortText) && now - lastEventAt < EVENT_THROTTLE_MS) return;
-        lastShortText = eventText;
-        lastEventAt = now;
-
-        boolean hasPending = hasValidPending(pkg) || hasValidDraft(pkg);
-        boolean needDeepScan = fastMayBePayment(eventText)
-                || hasPending
-                || event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-                || event.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED;
-        if (!needDeepScan) return;
-
-        String pageText = readCurrentWindowText(eventText);
-        if (pageText.length() < 2) return;
-
-        if (isRedPacketPage(pageText)) {
-            EntryCandidate candidate = buildCandidate(pkg, pageText, 0D, null, "人情", "微信红包页面识别");
-            candidate.type = inferTypeForPage(pageText);
-            candidate.category = "人情";
-            candidate.note = buildRedPacketNote(pageText);
-            showConfirmForCandidate(candidate);
-            return;
+        if(r==null)return;
+        if(!retry||best==null||(best.cents>0&&r.cents>0&&r.cents!=best.cents)){
+            stopScanning();scanning=pkg;started=now;scanWindow=e.getWindowId();best=r;
+            for(int delay:new int[]{180,490,980,1750,2650}){
+                scans.postDelayed(()->rescan(pkg,delay),delay);
+            }
+        }else best=prefer(best,r);
+        if(best.cents>0&&now-started>=170)review(this,best);
+    }
+    private static PaymentReader.Receipt withAmount(PaymentReader.Receipt base,PaymentReader.Receipt amount){
+        return new PaymentReader.Receipt(amount.cents,base.account,base.type,base.note,base.category,base.sub,base.merchant,amount.strength);
+    }
+    private static PaymentReader.Receipt prefer(PaymentReader.Receipt a,PaymentReader.Receipt b){
+        if(a==null)return b;if(b==null)return a;
+        if(a.cents!=0&&b.cents!=0&&a.cents!=b.cents)return a.strength>=b.strength?a:b;
+        if(!a.account.equals(b.account)||!a.type.equals(b.type))return b.strength>a.strength?b:a;
+        PaymentReader.Receipt rich=(!b.merchant.isEmpty()||a.merchant.isEmpty()&&!b.sub.isEmpty())?b:a;
+        return withAmount(rich,b.strength>a.strength?b:a);
+    }
+    private void rescan(String pkg,int delay){
+        if(!scanning.equals(pkg))return;
+        best=prefer(best,PaymentReader.parse(pkg,visibleReceipt(pkg,true),false));
+        if(best!=null&&(best.cents>0||delay>=1750))review(this,best);
+        if(delay>=2650)stopScanning();
+    }
+    private static void append(StringBuilder b,CharSequence cs){
+        if(cs==null||cs.length()>700||b.length()>=5600)return;
+        String text=cs.toString().trim();
+        if(!text.isEmpty())b.append(text).append('\n');
+    }
+    // Dialogs may take focus while the completed transaction stays visible in a second pane.
+    private String visibleReceipt(String pkg,boolean retry){
+        AccessibilityNodeInfo root=null;
+        try{
+            root=getRootInActiveWindow();
+            if(root==null||!samePackage(root,pkg))return "";
+            String text=receiptPane(root);
+            if(!retry||!text.isEmpty())return text;
+            int activeId=root.getWindowId();
+            List<AccessibilityWindowInfo> list=getWindows();
+            if(list==null)return "";
+            try{
+                for(AccessibilityWindowInfo window:list){
+                    if(window.getType()!=AccessibilityWindowInfo.TYPE_APPLICATION||window.getId()==activeId)continue;
+                    AccessibilityNodeInfo pane=window.getRoot();
+                    if(pane==null)continue;
+                    try{
+                        if(!samePackage(pane,pkg))continue;
+                        String receipt=receiptPane(pane);
+                        if(!receipt.isEmpty())return receipt;
+                    }finally{pane.recycle();}
+                }
+            }finally{for(AccessibilityWindowInfo w:list)w.recycle();}
+            return "";
+        }catch(RuntimeException unavailable){return "";}
+        finally{if(root!=null)root.recycle();}
+    }
+    private boolean samePackage(AccessibilityNodeInfo node,String pkg){
+        CharSequence name=node.getPackageName();
+        return name!=null&&pkg.contentEquals(name);
+    }
+    private String receiptPane(AccessibilityNodeInfo root){
+        StringBuilder text=new StringBuilder();
+        collect(root,text,0,new int[]{0});
+        String all=text.toString();
+        int start=all.lastIndexOf("\n支付成功\n");
+        if(start>0 && (all.contains("确认收款")||all.contains("通讯录")||all.contains("服务号")))
+            all=all.substring(start+1);
+        return PaymentReader.status(all)?all:"";
+    }
+    private void collect(AccessibilityNodeInfo n,StringBuilder b,int depth,int[] count){
+        if(n==null||depth>24||++count[0]>350||b.length()>=5600||n.isPassword()||n.isEditable())return;
+        if(n.isVisibleToUser()){
+            CharSequence t=n.getText(),desc=n.getContentDescription();
+            append(b,t);
+            if(desc!=null&&!desc.toString().contentEquals(t==null?"":t))append(b,desc);
         }
-
-        if (isWeChatTransferInputPage(pageText)) { cacheTransferDraft(pkg, pageText); return; }
-        if (isWeChatPaymentSuccess(pageText)) { cachePendingPayment(pkg, pageText); showAfterSuccessIfDraftReady(pkg, pageText); return; }
-        if (tryCompletePendingFromChat(pkg, pageText)) return;
-        if (isBillDetail(pageText)) { showConfirmForCandidate(buildCandidate(pkg, pageText, 0D, null, null, "账单页面识别")); return; }
-        if ((maybeWeChatTransferScene(pageText) || isRedPacketKeyword(pageText)) && now - lastProbeAt > 6000L && overlayView == null) { lastProbeAt = now; showProbeOverlay(pkg, pageText); }
+        for(int i=0;i<n.getChildCount()&&count[0]<350&&b.length()<5600;i++){
+            AccessibilityNodeInfo child=n.getChild(i);
+            if(child==null)continue;
+            try{collect(child,b,depth+1,count);}finally{child.recycle();}
+        }
     }
-
-    @Override public void onInterrupt() { }
-    @Override public void onDestroy() { removeGlassOverlay(); super.onDestroy(); }
-
-    private String readEventText(AccessibilityEvent event) { StringBuilder sb = new StringBuilder(); List<CharSequence> list = event.getText(); if (list != null) for (CharSequence cs : list) add(sb, cs); add(sb, event.getContentDescription()); return normalize(sb.toString()); }
-    private String readCurrentWindowText(String prefix) { String text = prefix == null ? "" : prefix; AccessibilityNodeInfo root = getRootInActiveWindow(); if (root != null) { StringBuilder sb = new StringBuilder(text); readNode(root, sb, new HashSet<>(), 0); text = normalize(sb.toString()); } return text; }
-    private boolean hasValidPending(String pkg) { SharedPreferences sp = getSharedPreferences("bill_assist_pending", MODE_PRIVATE); long savedAt = sp.getLong("time", 0L); String pendingPkg = sp.getString("pkg", ""); return savedAt > 0 && pkg.equals(pendingPkg) && System.currentTimeMillis() - savedAt <= PENDING_MS; }
-    private boolean hasValidDraft(String pkg) { SharedPreferences sp = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); long savedAt = sp.getLong("time", 0L); String draftPkg = sp.getString("pkg", ""); return savedAt > 0 && pkg.equals(draftPkg) && System.currentTimeMillis() - savedAt <= PENDING_MS; }
-
-    private boolean isSuccessKeyword(String t) { if (t == null) return false; return t.contains("支付成功") || t.contains("转账成功") || t.contains("请收款") || t.contains("已支付") || t.contains("已付款"); }
-    private boolean isRedPacketKeyword(String t) { if (t == null) return false; return t.contains("红包金额") || t.contains("的红包") || t.contains("等待对方领取") || t.contains("未领取的红包") || t.contains("恭喜发财") || t.contains("大吉大利") || t.contains("红包退款"); }
-    private boolean fastMayBePayment(String t) { if (t == null) return false; return t.contains("支付成功") || t.contains("转账成功") || t.contains("确认收款") || t.contains("请收款") || t.contains("¥") || t.contains("￥") || t.contains("元") || t.contains("转账") || t.contains("红包") || t.contains("红包金额") || t.contains("等待对方领取") || t.contains("账单") || t.contains("订单") || t.contains("付款") || t.contains("收款") || t.contains("消费") || t.contains("转账给") || t.contains("转账金额") || t.contains("微信号") || t.contains("二维码收款"); }
-    private boolean maybeWeChatTransferScene(String t) { if (t == null) return false; return t.contains("转账给") || t.contains("转账金额") || t.contains("微信号") || t.contains("[转账] 请收款") || t.contains("支付成功") || t.contains("转账成功") || t.contains("账单详情") || t.contains("二维码收款") || t.contains("红包") || (t.contains("转账") && (t.contains("¥") || t.contains("￥") || t.contains("请收款") || t.contains("收款"))); }
-    private boolean isRedPacketPage(String t) { return isRedPacketKeyword(t) && extractAmount(t) > 0; }
-
-    private void handleSuccessFast(String pkg, String eventText) {
-        String pageText = readCurrentWindowText(eventText);
-        String raw = pageText.length() >= eventText.length() ? pageText : eventText;
-        double amount = extractAmount(raw);
-        if (amount <= 0) amount = cachedAmount(pkg);
-        String recipient = bestName(cachedRecipient(pkg), extractTransferTarget(raw));
-        String msg = cachedMessage(pkg);
-        String note = buildNoteForPage(raw, recipient);
-        if (isRedPacketKeyword(raw)) note = buildRedPacketNote(raw);
-        if ((note == null || note.equals("支付消费") || note.equals("自动识别记账")) && recipient.length() > 0) note = buildTransferNote(recipient, msg);
-        String type = inferTypeForPage(raw);
-        String category = inferCategoryForPage(raw, type, null);
-        if (raw.contains("转账") || raw.contains("请收款") || raw.contains("红包") || recipient.length() > 0) category = "人情";
-        EntryCandidate c = buildCandidate(pkg, raw, amount, note, category, isRedPacketKeyword(raw) ? "微信红包快速识别" : "支付成功状态快速识别");
-        c.type = type; c.category = category; c.note = note; c.amount = amount;
-        showConfirmForCandidate(c);
+    static String category(PaymentReader.Receipt r){
+        return "其他".equals(r.category)?MainActivity.SmartParser.inferCategory(r.note,r.type):r.category;
     }
-
-    private double cachedAmount(String pkg) { SharedPreferences draft = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); if (pkg.equals(draft.getString("pkg", "")) && System.currentTimeMillis() - draft.getLong("time", 0L) <= PENDING_MS) { double v = draft.getFloat("amount", 0F); if (v > 0) return v; } SharedPreferences pending = getSharedPreferences("bill_assist_pending", MODE_PRIVATE); if (pkg.equals(pending.getString("pkg", "")) && System.currentTimeMillis() - pending.getLong("time", 0L) <= PENDING_MS) { double v = pending.getFloat("amount", 0F); if (v > 0) return v; } return 0D; }
-    private String cachedRecipient(String pkg) { SharedPreferences draft = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); if (pkg.equals(draft.getString("pkg", "")) && System.currentTimeMillis() - draft.getLong("time", 0L) <= PENDING_MS) return draft.getString("recipient", ""); SharedPreferences pending = getSharedPreferences("bill_assist_pending", MODE_PRIVATE); if (pkg.equals(pending.getString("pkg", "")) && System.currentTimeMillis() - pending.getLong("time", 0L) <= PENDING_MS) return pending.getString("recipient", ""); return ""; }
-    private String cachedMessage(String pkg) { SharedPreferences draft = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); if (pkg.equals(draft.getString("pkg", "")) && System.currentTimeMillis() - draft.getLong("time", 0L) <= PENDING_MS) return draft.getString("message", ""); return ""; }
-
-    private boolean isWeChatTransferInputPage(String t) { if (t == null) return false; boolean notSuccess = !t.contains("支付成功") && !t.contains("转账成功") && !t.contains("确认收款") && !t.contains("当前状态"); boolean hasTitle = t.contains("转账给") || t.contains("转账金额") || t.contains("微信号"); boolean hasMoney = extractAmount(t) > 0; boolean hasTransferWord = t.contains("转账"); return notSuccess && hasTransferWord && (hasMoney || hasTitle); }
-    private void cacheTransferDraft(String pkg, String text) { double amount = extractAmount(text); if (amount <= 0) return; String recipient = extractTransferTarget(text); String wechatId = extractWechatId(text); String message = extractTransferMessage(text); SharedPreferences sp = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); long now = System.currentTimeMillis(); long lastTip = sp.getLong("draft_tip_time", 0L); sp.edit().putString("pkg", pkg).putString("raw", text).putFloat("amount", (float) amount).putString("recipient", recipient).putString("wechat_id", wechatId).putString("message", message).putLong("time", now).putLong("draft_tip_time", now).apply(); if (now - lastTip > 3500L && MainActivity.useBottomOverlay(this)) showDraftGlassOverlay(amount, buildTransferNote(recipient, message), inferCategoryForPage(text, "支出", "人情")); }
-    private void cachePendingPayment(String pkg, String text) { double amount = extractAmount(text); if (amount <= 0) return; SharedPreferences sp = getSharedPreferences("bill_assist_pending", MODE_PRIVATE); sp.edit().putString("pkg", pkg).putString("raw", text).putFloat("amount", (float) amount).putString("recipient", extractRecipient(text)).putLong("time", System.currentTimeMillis()).apply(); }
-
-    private void showAfterSuccessIfDraftReady(String pkg, String successText) {
-        SharedPreferences draft = getSharedPreferences("bill_assist_draft", MODE_PRIVATE); long savedAt = draft.getLong("time", 0L); String draftPkg = draft.getString("pkg", "");
-        if (savedAt <= 0 || !pkg.equals(draftPkg) || System.currentTimeMillis() - savedAt > PENDING_MS) { handleSuccessFast(pkg, successText); return; }
-        double draftAmount = draft.getFloat("amount", 0F); double successAmount = extractAmount(successText); double amount = successAmount > 0 ? successAmount : draftAmount; if (amount <= 0) { handleSuccessFast(pkg, successText); return; }
-        String recipient = bestName(draft.getString("recipient", ""), extractRecipient(successText)); String msg = draft.getString("message", ""); String wechatId = draft.getString("wechat_id", ""); String note = buildTransferNote(recipient, msg); String raw = draft.getString("raw", "") + "\n支付成功页确认：" + successText + (wechatId.length() > 0 ? "\n微信号：" + wechatId : "");
-        String key = pkg + "|draft-success|" + amount + "|" + note; SharedPreferences repeat = getSharedPreferences("bill_assist_repeat", MODE_PRIVATE); long now = System.currentTimeMillis(); if (key.equals(repeat.getString("last", "")) && now - repeat.getLong("last_time", 0L) < REPEAT_MS) return; repeat.edit().putString("last", key).putLong("last_time", now).apply(); draft.edit().clear().apply(); getSharedPreferences("bill_assist_pending", MODE_PRIVATE).edit().clear().apply();
-        showConfirmForCandidate(buildCandidate(pkg, raw, amount, note, "人情", "微信转账页+支付成功页识别"));
+    static void review(Context context,PaymentReader.Receipt r){
+        if(r==null)return;
+        if(Looper.myLooper()!=Looper.getMainLooper()){
+            new Handler(Looper.getMainLooper()).post(()->review(context,r));return;
+        }
+        BillAssistService s=active.get();
+        if(!gate.accept(r,SystemClock.elapsedRealtime()))return;
+        if(s!=null && MainActivity.useBottomOverlay(context)){
+            if(s.present(r,false))return;
+        }
+        QuickNotificationHelper.showBillReview(context,"",r.account,r.type,"支付识别",r.cents/100.0,r.note,category(r),r.sub,r.merchant);
     }
-
-    private boolean tryCompletePendingFromChat(String pkg, String chatText) { SharedPreferences sp = getSharedPreferences("bill_assist_pending", MODE_PRIVATE); long savedAt = sp.getLong("time", 0L); if (savedAt <= 0 || System.currentTimeMillis() - savedAt > PENDING_MS) return false; String pendingPkg = sp.getString("pkg", ""); if (!pkg.equals(pendingPkg)) return false; if (!looksLikeChatPage(chatText)) return false; double amount = sp.getFloat("amount", 0F); String paymentRaw = sp.getString("raw", ""); String recipient = bestName(sp.getString("recipient", ""), extractChatContact(chatText)); String payKind = inferPayKind(paymentRaw + " " + chatText); String note = payKind + (recipient.length() > 0 ? " - " + recipient : ""); String allRaw = paymentRaw + "\n聊天页二次识别：" + chatText; String key = pkg + "|" + amount + "|" + note; SharedPreferences repeat = getSharedPreferences("bill_assist_repeat", MODE_PRIVATE); long now = System.currentTimeMillis(); if (key.equals(repeat.getString("last", "")) && now - repeat.getLong("last_time", 0L) < REPEAT_MS) return true; repeat.edit().putString("last", key).putLong("last_time", now).apply(); sp.edit().clear().apply(); showConfirmForCandidate(buildCandidate(pkg, allRaw, amount, note, "人情", "微信支付成功页+聊天页识别")); return true; }
-
-    private void manualRecognizeCurrentPage(String pkg) { String text = readCurrentWindowText(""); if (text.length() < 2) { showDebugTextOverlay("没有读到当前页面文字。可直接点通知栏识别入口进入编辑页。 "); return; } double amount = extractAmount(text); String type = inferTypeForPage(text); String recipient = extractTransferTarget(text); String note = buildNoteForPage(text, recipient); String category = inferCategoryForPage(text, type, null); EntryCandidate candidate = buildCandidate(pkg, text, amount, note, category, "手动强制识别当前页"); candidate.type = type; showConfirmForCandidate(candidate); }
-    private EntryCandidate buildCandidate(String pkg, String raw, double forcedAmount, String forcedNote, String forcedCategory, String source) { EntryCandidate c = new EntryCandidate(); c.raw = raw == null ? "" : raw; c.account = accountFromPackage(pkg); c.type = inferTypeForPage(c.raw); c.amount = forcedAmount > 0 ? forcedAmount : extractAmount(c.raw); c.category = inferCategoryForPage(c.raw, c.type, forcedCategory); c.note = forcedNote != null && forcedNote.trim().length() > 0 ? forcedNote.trim() : buildNoteForPage(c.raw, extractTransferTarget(c.raw)); c.source = source == null ? "无障碍识别" : source; return c; }
-
-    private void showConfirmForCandidate(EntryCandidate c) {
-        if (c == null) return;
-        String key = c.account + "|" + c.type + "|" + c.amount + "|" + c.note + "|" + c.source;
-        if (key.equals(lastOverlayKey) && overlayView != null) return;
-        lastOverlayKey = key;
-        if (MainActivity.useBottomOverlay(this)) showConfirmGlassOverlay(c); else QuickNotificationHelper.showBillReview(this, c.raw, c.account, c.type, c.source, c.amount, c.note, c.category);
+    private void dismiss(){
+        if(card!=null&&windows!=null)try{windows.removeViewImmediate(card);}catch(RuntimeException ignored){}
+        card=null;preview=false;
     }
-
-    private double extractAmount(String text) { if (text == null) return 0D; Matcher m = Pattern.compile("[¥￥]\\s*([-+]?[0-9]+(?:\\.[0-9]{1,2})?)").matcher(text); if (m.find()) return Math.abs(toDouble(m.group(1))); m = Pattern.compile("(?:红包金额|金额|转账金额|收款|付款|消费)\\s*([-+]?[0-9]+(?:\\.[0-9]{1,2})?)\\s*(?:元)?").matcher(text); if (m.find()) return Math.abs(toDouble(m.group(1))); m = Pattern.compile("([-+]?[0-9]+(?:\\.[0-9]{1,2})?)\\s*元").matcher(text); if (m.find()) return Math.abs(toDouble(m.group(1))); if (text.contains("转账") || text.contains("支付成功") || text.contains("转账成功") || text.contains("账单详情") || text.contains("二维码收款") || text.contains("请收款") || text.contains("红包")) { m = Pattern.compile("(?:^|\\s)([-+]?[0-9]+\\.[0-9]{1,2})(?:\\s|$)").matcher(text); double best = 0D; while (m.find()) { double v = Math.abs(toDouble(m.group(1))); if (v > 0 && (best <= 0 || v < best)) best = v; } if (best > 0) return best; } return 0D; }
-    private String inferTypeForPage(String raw) { if (raw == null) return "支出"; if (raw.contains("二维码收款") || raw.contains("收款方") || raw.contains("付款") || raw.contains("支付成功") || raw.contains("转账给") || raw.contains("请收款") || raw.contains("待") || raw.contains("消费") || raw.contains("等待对方领取") || raw.contains("红包金额")) return "支出"; if (raw.contains("退款") || raw.contains("到账") || raw.contains("已收款") || raw.contains("已领取")) return "收入"; return "支出"; }
-    private String inferCategoryForPage(String raw, String type, String forced) { if (forced != null && forced.trim().length() > 0) return forced.trim(); if (raw == null) return "其他"; if (raw.contains("红包") || raw.contains("转账") || raw.contains("请收款") || raw.contains("确认收款") || raw.contains("恭喜发财")) return "人情"; String c = MainActivity.SmartParser.inferCategory(raw, type == null ? "支出" : type); return c == null || c.trim().isEmpty() ? "其他" : c; }
-    private String buildNoteForPage(String raw, String recipient) { if (raw == null) raw = ""; if (isRedPacketKeyword(raw)) return buildRedPacketNote(raw); if (raw.contains("转账") || raw.contains("请收款") || raw.contains("确认收款")) return buildTransferNote(recipient, extractTransferMessage(raw)); String merchant = extractMerchant(raw); if (merchant.length() > 0) return merchant; if (raw.contains("二维码收款")) return "二维码付款"; if (raw.contains("支付成功")) return "支付消费"; return "自动识别记账"; }
-    private String buildRedPacketNote(String raw) { String name = extractRedPacketName(raw); return "微信红包" + (name.length() > 0 ? " - " + name : "") + (raw.contains("等待对方领取") || raw.contains("未领取") ? "（待领取）" : ""); }
-    private String extractRedPacketName(String raw) { if (raw == null) return ""; Matcher m = Pattern.compile("(.{1,24}?)的红包").matcher(raw); if (m.find()) return cleanName(m.group(1)); m = Pattern.compile("发给(.{1,24}?)(?:的红包|红包)").matcher(raw); if (m.find()) return cleanName(m.group(1)); return ""; }
-    private String buildTransferNote(String recipient, String message) { recipient = recipient == null ? "" : recipient.trim(); message = message == null ? "" : message.trim(); return "微信转账" + (recipient.length() > 0 ? " - " + recipient : "") + (message.length() > 0 ? "（" + message + "）" : ""); }
-    private String extractMerchant(String raw) { if (raw == null) return ""; String[] known = {"肯德基", "KFC", "麦当劳", "美团", "饿了么", "瑞幸", "星巴克", "蜜雪", "喜茶", "霸王茶姬", "茶百道", "古茗", "滴滴", "淘宝", "京东", "拼多多"}; for (String k : known) if (raw.contains(k)) return k; String[] keys = {"商品说明", "商品名称", "商户名称", "商户", "收款方备注", "收款方", "对方"}; for (String key : keys) { String v = extractAfterKey(raw, key, 32); if (v.length() > 0) return v; } return ""; }
-    private String extractAfterKey(String raw, String key, int maxLen) { int i = raw.indexOf(key); if (i < 0) return ""; String sub = raw.substring(Math.min(raw.length(), i + key.length())).replaceFirst("^[：: ]+", "").trim(); String[] stops = {"交易状态", "支付成功", "转账时间", "转账单号", "支付方式", "金额", "账单", "订单", "查看", "申请", "全部"}; int cut = sub.length(); for (String stop : stops) { int p = sub.indexOf(stop); if (p > 0 && p < cut) cut = p; } sub = sub.substring(0, Math.min(cut, sub.length())).trim(); if (sub.length() > maxLen) sub = sub.substring(0, maxLen); return cleanName(sub); }
-    private String extractTransferTarget(String text) { if (text == null) return ""; Matcher m = Pattern.compile("转账给\\s*(.{1,36}?)(?:微信号|转账金额|[¥￥]|头像|$)").matcher(text); if (m.find()) return cleanName(m.group(1)); m = Pattern.compile("待(.{1,24}?)确认收款").matcher(text); if (m.find()) return cleanName(m.group(1)); return ""; }
-    private String extractRecipient(String t) { return extractTransferTarget(t); }
-    private String extractWechatId(String text) { if (text == null) return ""; Matcher m = Pattern.compile("微信号[:：]?\\s*([A-Za-z0-9_\\-]{4,32})").matcher(text); if (m.find()) return m.group(1).trim(); return ""; }
-    private String extractTransferMessage(String text) { if (text == null) return ""; if (text.contains("你好")) return "你好"; Matcher m = Pattern.compile("(?:留言|备注)[:：]?\\s*(.{1,28}?)(?:修改|转账|$)").matcher(text); if (m.find()) return cleanName(m.group(1)); return ""; }
-    private String extractChatContact(String t) { if (t == null) return ""; String[] parts = t.split(" "); for (String p : parts) { String s = cleanName(p); if (s.length() >= 1 && s.length() <= 12 && !isUiWord(s)) return s; } return ""; }
-    private boolean isWeChatPaymentSuccess(String t) { return isSuccessKeyword(t) && (extractAmount(t) > 0 || cachedAmount("com.tencent.mm") > 0); }
-    private boolean isBillDetail(String t) { if (t == null || t.length() < 8) return false; boolean money = extractAmount(t) > 0; boolean detail = t.contains("支付成功") || t.contains("转账成功") || t.contains("当前状态") || t.contains("转账时间") || t.contains("转账单号") || t.contains("支付方式") || t.contains("账单") || t.contains("订单") || t.contains("二维码收款") || t.contains("收款方备注") || t.contains("商品说明") || t.contains("商户"); return money && detail; }
-    private boolean looksLikeChatPage(String t) { if (t == null) return false; boolean chatWords = t.contains("发送") || t.contains("按住 说话") || t.contains("语音") || t.contains("表情") || t.contains("红包") || t.contains("转账") || t.contains("收款") || t.contains("[转账] 请收款"); boolean notSuccessPage = !t.contains("支付成功") && !t.contains("转账成功") && !t.contains("完成"); return chatWords && notSuccessPage; }
-    private String inferPayKind(String t) { if (t == null) return "微信转账"; if (t.contains("红包") || t.contains("微信红包")) return "微信红包"; if (t.contains("转账") || t.contains("确认收款") || t.contains("收款")) return "微信转账"; return "微信支付"; }
-
-    private void showProbeOverlay(String pkg, String text) { LinearLayout card = baseOverlayCard(); card.addView(overlayText(isRedPacketKeyword(text) ? "灵犀检测到微信红包页面" : "灵犀检测到微信账单页面", 15, Color.rgb(25, 28, 45), true)); card.addView(overlayText("点按钮强制读取并自动判断分类", 12, Color.rgb(100, 105, 125), false)); TextView preview = overlayText(shorten(text, 90), 11, Color.rgb(120, 124, 145), false); preview.setGravity(Gravity.LEFT); card.addView(preview); LinearLayout actions = new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL); actions.setPadding(0, dp(8), 0, 0); Button close = overlayButton("关闭", Color.argb(90, 255, 255, 255), Color.rgb(70, 74, 95)); Button scan = overlayButton("识别当前页", Color.rgb(52, 199, 89), Color.WHITE); close.setOnClickListener(v -> removeGlassOverlay()); scan.setOnClickListener(v -> manualRecognizeCurrentPage(pkg)); actions.addView(close, new LinearLayout.LayoutParams(0, dp(44), 1)); TextView gap = new TextView(this); actions.addView(gap, new LinearLayout.LayoutParams(dp(8), 1)); actions.addView(scan, new LinearLayout.LayoutParams(0, dp(44), 1)); card.addView(actions); showBottomOverlay(card, 16000); }
-    private void showDraftGlassOverlay(double amount, String note, String category) { LinearLayout card = baseOverlayCard(); card.addView(overlayText("已识别转账页面", 17, Color.rgb(25, 28, 45), true)); card.addView(overlayText("¥" + String.format(Locale.CHINA, "%.2f", amount), 28, Color.rgb(20, 120, 72), true)); card.addView(overlayText(note + " · " + category, 14, Color.rgb(80, 84, 105), false)); card.addView(overlayText("付款成功后识别绿色成功状态", 12, Color.rgb(115, 120, 140), false)); card.setOnClickListener(v -> openEditPage(buildCandidate("com.tencent.mm", note, amount, note, category, "转账页缓存识别"))); Button ok = overlayButton("知道了", Color.argb(120, 255, 255, 255), Color.rgb(70, 74, 95)); ok.setOnClickListener(v -> removeGlassOverlay()); LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(44)); blp.setMargins(0, dp(10), 0, 0); card.addView(ok, blp); showBottomOverlay(card, 8000); }
-    private void showConfirmGlassOverlay(EntryCandidate c) { LinearLayout card = baseOverlayCard(); card.addView(overlayText(c.amount > 0 ? (isRedPacketKeyword(c.raw) ? "识别到微信红包" : "识别到支付成功") : "识别到支付成功 · 请编辑", 17, Color.rgb(25, 28, 45), true)); card.addView(overlayText(c.amount > 0 ? "¥" + String.format(Locale.CHINA, "%.2f", c.amount) : "点此编辑补全金额", c.amount > 0 ? 30 : 20, c.amount > 0 ? Color.rgb(20, 120, 72) : Color.rgb(91, 95, 239), true)); card.addView(overlayText(MainActivity.iconForCategory(c.category) + " " + c.category + " · " + c.account, 14, Color.rgb(80, 84, 105), true)); card.addView(overlayText(c.note == null || c.note.trim().isEmpty() ? "点击卡片可编辑" : c.note.trim(), 13, Color.rgb(100, 105, 125), false)); card.addView(overlayText("点击卡片可编辑；保存后停留当前页面", 12, Color.rgb(115, 120, 140), false)); card.setOnClickListener(v -> openEditPage(c)); LinearLayout actions = new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL); actions.setGravity(Gravity.CENTER_VERTICAL); actions.setPadding(0, dp(10), 0, 0); Button cancel = overlayButton("稍后", Color.argb(90, 255, 255, 255), Color.rgb(70, 74, 95)); Button edit = overlayButton("编辑", Color.argb(120, 255, 255, 255), Color.rgb(91, 95, 239)); Button confirm = overlayButton(c.amount > 0 ? "保存" : "去编辑", Color.rgb(52, 199, 89), Color.WHITE); cancel.setOnClickListener(v -> removeGlassOverlay()); edit.setOnClickListener(v -> openEditPage(c)); confirm.setOnClickListener(v -> { if (c.amount > 0) { saveDirect(c); removeGlassOverlay(); } else openEditPage(c); }); actions.addView(cancel, new LinearLayout.LayoutParams(0, dp(46), 1)); TextView gap1 = new TextView(this); actions.addView(gap1, new LinearLayout.LayoutParams(dp(8), 1)); actions.addView(edit, new LinearLayout.LayoutParams(0, dp(46), 1)); TextView gap2 = new TextView(this); actions.addView(gap2, new LinearLayout.LayoutParams(dp(8), 1)); actions.addView(confirm, new LinearLayout.LayoutParams(0, dp(46), 1)); card.addView(actions); showBottomOverlay(card, 22000); }
-    private void openEditPage(EntryCandidate c) { removeGlassOverlay(); Intent i = new Intent(this, QuickEntryActivity.class); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP); i.putExtra("raw_text", c.raw == null ? "" : c.raw); i.putExtra("forced_account", c.account == null ? "微信" : c.account); i.putExtra("forced_type", c.type == null ? "支出" : c.type); i.putExtra("source", c.source == null ? "弹窗编辑确认" : c.source); if (c.amount > 0) i.putExtra("forced_amount", c.amount); if (c.note != null) i.putExtra("forced_note", c.note); if (c.category != null) i.putExtra("forced_category", c.category); try { startActivity(i); } catch (Exception ignored) { } }
-    private void saveDirect(EntryCandidate c) { MainActivity.Entry entry = new MainActivity.Entry(); entry.amount = c.amount; entry.type = c.type == null ? "支出" : c.type; entry.category = c.category == null ? "其他" : c.category; entry.account = c.account == null ? "微信" : c.account; entry.note = c.note == null ? "自动识别记账" : c.note; entry.source = c.source == null ? "无障碍底部确认" : c.source; entry.time = System.currentTimeMillis(); new MainActivity.LedgerDb(this).insert(entry); QuickNotificationHelper.show(this); Toast.makeText(this, "已保存入账", Toast.LENGTH_SHORT).show(); }
-    private void showDebugTextOverlay(String message) { if (!MainActivity.useBottomOverlay(this)) { QuickNotificationHelper.showBillReview(this, message, "微信", "支出", "调试信息", 0D, "请编辑补全", "其他"); return; } LinearLayout card = baseOverlayCard(); TextView title = overlayText("灵犀调试信息", 16, Color.rgb(25, 28, 45), true); TextView msg = overlayText(message, 11, Color.rgb(90, 95, 115), false); msg.setGravity(Gravity.LEFT); Button close = overlayButton("关闭", Color.argb(120, 255, 255, 255), Color.rgb(70, 74, 95)); close.setOnClickListener(v -> removeGlassOverlay()); card.addView(title); card.addView(msg); LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, dp(44)); blp.setMargins(0, dp(10), 0, 0); card.addView(close, blp); showBottomOverlay(card, 20000); }
-    private LinearLayout baseOverlayCard() { removeGlassOverlay(); overlayManager = (WindowManager) getSystemService(WINDOW_SERVICE); LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL); card.setPadding(dp(18), dp(16), dp(18), dp(16)); card.setBackground(glassBg(Color.argb(198, 255, 255, 255), dp(28))); card.setElevation(dp(14)); return card; }
-    private void showBottomOverlay(View card, long autoDismissMs) { if (overlayManager == null) overlayManager = (WindowManager) getSystemService(WINDOW_SERVICE); if (overlayManager == null) return; WindowManager.LayoutParams lp = new WindowManager.LayoutParams(dp(OVERLAY_WIDTH_DP), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, android.graphics.PixelFormat.TRANSLUCENT); lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL; lp.y = dp(28); attachDrag(card, lp); overlayView = card; try { overlayManager.addView(overlayView, lp); if (autoDismissMs > 0) new Handler(Looper.getMainLooper()).postDelayed(this::removeGlassOverlay, autoDismissMs); } catch (Exception ignored) { overlayView = null; } }
-    private void attachDrag(View card, WindowManager.LayoutParams lp) { card.setOnTouchListener((v, event) -> { if (event.getAction() == MotionEvent.ACTION_DOWN) { overlayDownX = event.getRawX(); overlayDownY = event.getRawY(); overlayStartX = lp.x; overlayStartY = lp.y; return false; } if (event.getAction() == MotionEvent.ACTION_MOVE) { lp.x = overlayStartX + (int) (event.getRawX() - overlayDownX); lp.y = Math.max(0, overlayStartY - (int) (event.getRawY() - overlayDownY)); try { overlayManager.updateViewLayout(card, lp); } catch (Exception ignored) { } return true; } return false; }); }
-    private void removeGlassOverlay() { if (overlayManager != null && overlayView != null) { try { overlayManager.removeView(overlayView); } catch (Exception ignored) { } } overlayView = null; }
-    private TextView overlayText(String value, int sp, int color, boolean bold) { TextView t = new TextView(this); t.setText(value == null ? "" : value); t.setTextSize(sp); t.setTextColor(MainActivity.night(this) ? (color==Color.rgb(20, 120, 72) ? 0xff53d2bb : (bold ? 0xffe4e5ea : 0xffb1b5bf)) : color); t.setGravity(Gravity.CENTER_HORIZONTAL); if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t; }
-    private Button overlayButton(String value, int bg, int fg) { Button b = new Button(this); b.setAllCaps(false); b.setText(value); b.setTextSize(14); b.setTextColor(MainActivity.night(this) ? 0xfff1f5fc : fg); b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setBackground(glassBg(bg, dp(22))); b.setOnTouchListener((v, e) -> { if (e.getAction() == MotionEvent.ACTION_DOWN) v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(70).start(); else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) v.animate().scaleX(1.04f).scaleY(1.04f).setDuration(80).withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(90).start()).start(); return false; }); return b; }
-    private GradientDrawable glassBg(int color, int radius) {
-        GradientDrawable g = new GradientDrawable();
-        boolean dark = MainActivity.night(this);
-        g.setColor(Color.alpha(color)==255 ? 0xff137965 : Color.alpha(color)>170 ?
-            (dark?0xff1b1e23:0xffffffff) : (dark?0xff39475a:0xffedf1f6));
-        g.setCornerRadius(radius);
-        return g;
+    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private GradientDrawable round(int color,int r){
+        GradientDrawable shape=new GradientDrawable();shape.setColor(color);shape.setCornerRadius(dp(r));return shape;
     }
-    private boolean isPayRelatedPackage(String pkg) { String p = pkg.toLowerCase(Locale.ROOT); return p.contains("tencent.mm") || p.contains("alipay") || p.contains("unionpay") || p.contains("bank") || p.contains("cmb") || p.contains("icbc") || p.contains("ccb") || p.contains("abc") || p.contains("boc"); }
-    private String accountFromPackage(String pkg) { String p = pkg.toLowerCase(Locale.ROOT); if (p.contains("tencent.mm")) return "微信"; if (p.contains("alipay")) return "支付宝"; return "银行卡"; }
-    private String cleanName(String s) { if (s == null) return ""; return s.replace("待", "").replace("确认收款", "").replace("微信号", "").replace("转账给", "").replace("转账金额", "").replace("微信", "").replace("支付成功", "").replace("转账成功", "").replace("收款方备注", "").replace("商品说明", "").replace("红包金额", "").replace("等待对方领取", "").replace("未领取的红包", "").replace("¥", "").replace("￥", "").replaceAll("L[0-9A-Za-z_\\-]{4,32}", "").replaceAll("[0-9.]+", "").replaceAll("[：:，,。；;\\n\\r]", "").trim(); }
-    private boolean isUiWord(String s) { return s.equals("返回") || s.equals("更多") || s.equals("发送") || s.equals("语音") || s.equals("表情") || s.equals("完成") || s.equals("支付成功") || s.equals("转账成功") || s.equals("聊天信息") || s.equals("微信") || s.equals("按住说话") || s.equals("转账") || s.equals("红包") || s.equals("修改") || s.equals("头像") || s.equals("微信号"); }
-    private String bestName(String a, String b) { a = cleanName(a); b = cleanName(b); return a.length() > 0 ? a : b; }
-    private double toDouble(String s) { try { return Double.parseDouble(s); } catch (Exception e) { return 0D; } }
-    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
-    private void readNode(AccessibilityNodeInfo node, StringBuilder sb, Set<Integer> visited, int depth) { if (node == null || depth > 14 || sb.length() > MAX_LEN) return; int id = System.identityHashCode(node); if (visited.contains(id)) return; visited.add(id); add(sb, node.getText()); add(sb, node.getContentDescription()); for (int i = 0; i < node.getChildCount(); i++) readNode(node.getChild(i), sb, visited, depth + 1); }
-    private void add(StringBuilder sb, CharSequence cs) { if (cs == null) return; String s = cs.toString().trim(); if (s.isEmpty()) return; if (sb.indexOf(s) >= 0) return; if (sb.length() + s.length() > MAX_LEN) return; sb.append(' ').append(s); }
-    private String normalize(String s) { return s == null ? "" : s.replace('\n', ' ').replace('\r', ' ').replaceAll("\\s+", " ").trim(); }
-    private String shorten(String s, int n) { if (s == null) return ""; s = normalize(s); return s.length() > n ? s.substring(0, n) + "…" : s; }
-    private static class EntryCandidate { String raw; String account; String type; String category; String note; String source; double amount; }
+    private TextView label(String value,int size,int color,boolean bold){
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);
+        if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        t.setMaxLines(2);t.setEllipsize(android.text.TextUtils.TruncateAt.END);return t;
+    }
+    private LinearLayout row(){
+        LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;
+    }
+    private Button action(String title,boolean primary){
+        Button b=new Button(this);b.setText(title);b.setTextSize(15);b.setPadding(dp(4),0,dp(4),0);
+        b.setAllCaps(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setStateListAnimator(null);
+        b.setTextColor(primary?(dark?0xff164778:Color.WHITE):ink);
+        b.setBackground(round(primary?(dark?0xffd6e9fc:0xff215d99):fill,15));
+        return b;
+    }
+    private boolean present(PaymentReader.Receipt r,boolean sample){
+        if(windows==null||r==null)return false;
+        dismiss();preview=sample;
+        dark=MainActivity.night(this);
+        ink=dark?0xffe4e5ea:0xff202937;muted=dark?0xffb1b5bf:0xff627081;
+        accent=dark?0xffacd3f6:0xff2366a5;fill=dark?0xff2a3039:0xffedf1f6;
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(17),dp(15),dp(17),dp(16));body.setElevation(dp(6));
+        GradientDrawable bg=round(dark?0xff1b1e23:Color.WHITE,23);
+        bg.setStroke(dp(1),dark?0xff363c44:0xffe5ebf1);body.setBackground(bg);
+        LinearLayout head=row();
+        TextView badge=label(sample?"模拟账单":"灵犀记账",12,accent,true);
+        badge.setBackground(round(dark?0xff304055:0xffe3effe,10));badge.setPadding(dp(9),dp(4),dp(9),dp(4));head.addView(badge);
+        TextView source=label(r.account+" · "+r.type,13,muted,false);
+        source.setGravity(Gravity.END);head.addView(source,new LinearLayout.LayoutParams(0,-2,1));
+        body.addView(head);
+        String amount=r.cents>0?String.format(Locale.CHINA,"¥ %,.2f",r.cents/100.0):"金额待补充";
+        TextView money=label(amount,r.cents>0?30:22,ink,true);money.setPadding(0,dp(7),0,dp(1));body.addView(money);
+        String cat=category(r);
+        TextView summary=label(MainActivity.iconForCategory(cat)+"  "+cat+"   ·   "+r.note,14,muted,false);
+        summary.setPadding(0,0,0,dp(13));body.addView(summary);
+        LinearLayout actions=row();
+        Button cancel=action("忽略",false),edit=action("编辑",false),ok=action("确定",true);
+        for(Button b:new Button[]{cancel,edit,ok}){
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),b==ok?1.35f:1f);
+            if(b!=cancel)lp.leftMargin=dp(9);
+            actions.addView(b,lp);
+        }
+        body.addView(actions);
+        cancel.setOnClickListener(v->{if(card==body){stopScanning();dismiss();}});
+        edit.setOnClickListener(v->{if(card==body)openEditor(r,sample);});
+        body.setOnClickListener(v->{if(card==body)openEditor(r,sample);});
+        ok.setContentDescription(r.cents>0?"确定记入灵犀账本":"确定并补充金额");
+        ok.setOnClickListener(v->{
+            if(card!=body||!v.isEnabled())return;
+            if(r.cents==0){openEditor(r,sample);return;}
+            if(sample){dismiss();toast("识别测试通过，未写入账本");return;}
+            v.setEnabled(false);
+            MainActivity.Entry e=new MainActivity.Entry();
+            e.account=r.account;e.type=r.type;e.amount=r.cents/100.0;e.category=cat;e.sub=r.sub;e.note=r.note;
+            e.source="支付识别";e.merchant=r.merchant;
+            try(MainActivity.LedgerDb db=new MainActivity.LedgerDb(this)){
+                if(db.insert(e)<0)throw new IllegalStateException();
+            }catch(RuntimeException ex){v.setEnabled(true);toast("保存失败，请重试");return;}
+            stopScanning();dismiss();toast("已记账  "+amount);
+            QuickNotificationHelper.show(this);
+        });
+        int width=Math.min(dp(384),getResources().getDisplayMetrics().widthPixels-dp(24));
+        WindowManager.LayoutParams lp=new WindowManager.LayoutParams(width,WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity=Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL;lp.y=dp(18);
+        card=body;
+        try{windows.addView(body,lp);}catch(RuntimeException ex){dismiss();return false;}
+        main.postDelayed(()->{if(card==body)dismiss();},30000L);
+        return true;
+    }
+    private void openEditor(PaymentReader.Receipt r,boolean sample){
+        Intent i=new Intent(this,QuickEntryActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        i.putExtra("forced_type",r.type).putExtra("forced_note",r.note).putExtra("forced_category",category(r))
+            .putExtra("forced_amount",r.cents/100.0).putExtra("forced_account",r.account).putExtra("sub",r.sub)
+            .putExtra("merchant",r.merchant).putExtra("source","支付识别").putExtra("sample",sample);
+        try{startActivity(i);stopScanning();dismiss();}
+        catch(RuntimeException failed){toast("无法打开编辑，请检查后台弹窗权限");}
+    }
 }

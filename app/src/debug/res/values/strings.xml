@@ -1,3 +1,5 @@
 <resources>
-    <string name="app_name">灵犀记账 2</string>
+    <string name="app_name">灵犀记账 2.2</string>
+    <string name="notification_listener_name">灵犀记账 2.2 · 账单确认</string>
+    <string name="accessibility_service_name">灵犀记账 2.2 · 支付识别</string>
 </resources>

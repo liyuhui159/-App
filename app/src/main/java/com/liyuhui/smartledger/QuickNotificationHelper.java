@@ -60,17 +60,22 @@ public class QuickNotificationHelper {
                 .addAction(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground, "记支出", expense)
                 .addAction(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground, "记收入", income);
 
-        manager.notify(NOTIFICATION_ID, builder.build());
+        try { manager.notify(NOTIFICATION_ID, builder.build()); } catch(SecurityException ignored){}
     }
 
-    public static void showBillReview(Context context, String raw, String account, String type, String source, double amount, String note, String category) {
+    public static void clearReview(Context context) {
+        NotificationManager manager=(NotificationManager)context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(manager!=null)manager.cancel(REVIEW_NOTIFICATION_ID);
+    }
+
+    public static void showBillReview(Context context, String raw, String account, String type, String source, double amount, String note, String category, String sub, String merchant) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager == null) return;
         ensureChannels(manager);
 
         Intent editIntent = new Intent(context, QuickEntryActivity.class);
         editIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        editIntent.putExtra("raw_text", raw == null ? "" : raw);
+        editIntent.putExtra("sub",sub); editIntent.putExtra("merchant",merchant);
         editIntent.putExtra("forced_account", account == null ? "微信" : account);
         editIntent.putExtra("forced_type", type == null ? "支出" : type);
         editIntent.putExtra("source", source == null ? "识别到账单" : source);
@@ -78,7 +83,7 @@ public class QuickNotificationHelper {
         if (note != null && note.trim().length() > 0) editIntent.putExtra("forced_note", note.trim());
         if (category != null && category.trim().length() > 0) editIntent.putExtra("forced_category", category.trim());
 
-        PendingIntent openApp = PendingIntent.getActivity(context, 101, mainIntent(context), flags());
+
         PendingIntent edit = PendingIntent.getActivity(context, 100, editIntent, flags());
         String amountText = amount > 0 ? money(amount) : "待确认";
         String safeType = type == null ? "支出" : type;
@@ -97,19 +102,20 @@ public class QuickNotificationHelper {
                         + "\n账户：" + (account == null ? "微信" : account)
                         + "\n分类：" + (category == null ? "人情" : category)
                         + "\n备注：" + (note == null || note.trim().isEmpty() ? "自动识别记账" : note.trim())
-                        + "\n点通知主体进入 App；点按钮进入编辑确认。"));
+                        + "\n点通知核对并记账。"));
 
         builder.setSmallIcon(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground)
                 .setContentTitle(title)
                 .setContentText(coloredLine(typeMark + " " + text))
                 .setStyle(style)
-                .setContentIntent(openApp)
+                .setContentIntent(edit)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setAutoCancel(true)
                 .setOngoing(false)
                 .addAction(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground, "编辑确认", edit);
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) builder.setPriority(Notification.PRIORITY_HIGH);
-        manager.notify(REVIEW_NOTIFICATION_ID, builder.build());
+        try { manager.notify(REVIEW_NOTIFICATION_ID, builder.build()); } catch(SecurityException ignored){}
     }
 
     private static SpannableString coloredLine(String s) {
