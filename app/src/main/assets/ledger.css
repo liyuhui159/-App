@@ -200,3 +200,6 @@ html.reviewing,html.reviewing body{background:transparent}
 .healthRow:last-child{border:0}
 .healthRow span:last-child{text-align:right}
 .healthDone{width:100%;margin-top:14px}
+
+#healthCard>.option{padding:12px 0 0;margin-top:14px;border-top:1px solid var(--line);font-size:14px;min-height:42px}
+#healthCard>.option small{color:var(--accent);gap:4px}

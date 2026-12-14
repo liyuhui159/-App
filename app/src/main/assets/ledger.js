@@ -152,11 +152,12 @@ function quickEditor(){
  sheet(mode,`<form id="entry">${contents}</form>`);
 }
 function serviceState(h){
+ const passive=h.monitoring===false;
  const live=!!h.live;
  const checking=h.mode==='CHECKING',waiting=h.mode==='WAITING';
  const setting=checking?'检测中':h.enabled===1?'已开启':h.enabled===0?'未开启':'无法读取';
  const changed=h.attempt>0 && h.on>=h.attempt && h.off>=h.on && h.enabled===0;
- let info='请在系统中选择「灵犀记账 2.2.2 · 支付识别」，开启服务本身。授权后，应用可读取支持的支付应用中的页面文字。';
+ let info='请在系统中选择「灵犀记账 2.2.3 · 支付识别」，开启服务本身。授权后，应用可读取支持的支付应用中的页面文字。';
  if(checking && h.flips>=4)info='最近一分钟内多次观察到无障碍开关变化，请查看本机诊断。';
  else if(checking)info='正在核对系统开关和服务连接，请稍候。';
  else if(h.mode==='UNKNOWN')info='系统状态暂时无法确认，请查看本机诊断或重新检测。';
@@ -164,11 +165,27 @@ function serviceState(h){
  else if(h.enabled===1)info='系统已开启，服务尚未连接。请稍等几秒，若仍未连接，可查看本机诊断。';
  else if(changed)info='本次检测到开关先开启、后关闭。请查看本机诊断，核对服务有没有连接过。';
  else if(h.attempt)info='当前未检测到服务连接。请核对所选版本及系统提示，或查看本机诊断。';
+ if(passive){
+  const recent=t=>t>0&&(!h.attempt||t>=h.attempt);
+  if(live)info='已连接支付识别。可用模拟转账自测，不会写入账本。';
+  else if(recent(h.bound))info='支付识别曾连接，随后断开。请在本机诊断中核对时间。';
+  else if(recent(h.created))info='系统已创建服务，暂未收到连接成功回调。';
+  else info='请在系统中开启「灵犀记账 2.2.3 · 支付识别」。授权后可读取支持的支付应用中的页面文字。';
+ }
  if(h.listener&&!live&&!checking)info+=' 支付通知已连接，可辅助识别部分账单。';
  return `<div class="between"><h2>自动记账 · ${esc(h.label||(live?'已开启':'未连接'))}</h2>${button('diagnose','本机诊断 '+icon('right',15),'row healthLink')}</div>
- <div class="healthGrid"><div>无障碍开关<strong>${setting}</strong></div><div>页面识别<strong class="${live?'in':''}">${live?'已连接':checking?'检测中':waiting?'连接中':'未连接'}</strong></div><div>支付通知<strong class="${h.listener?'in':''}">${h.listener?'已连接':checking?'检测中':'未连接'}</strong></div></div>
+ <div class="healthGrid">${passive?'<div>状态检测<strong>已暂停</strong></div>':`<div>无障碍开关<strong>${setting}</strong></div>`}<div>页面识别<strong class="${live?'in':''}">${live?'已连接':checking?'检测中':waiting?'连接中':'未连接'}</strong></div><div>支付通知<strong class="${h.listener?'in':''}">${h.listener?'已连接':checking?'检测中':'未连接'}</strong></div></div>
  <p class="muted checkText">${info}</p>
- <div class="row testActions">${button('system',live?'识别自测':'无障碍设置','primary grow',live?'demo':'access')}${button('recheck','重新检测','secondary')}</div>`;
+ <div class="row testActions">${button('system',live?'识别自测':'无障碍设置','primary grow',live?'demo':'access')}${button('recheck',passive?'刷新连接':'重新检测','secondary')}</div>
+ ${option('monitorMenu','自动检测系统开关',passive?'off':'on',(passive?'关':'开')+icon('right',16))}`;
+}
+function monitorMenu(v){
+ const on=v==='on';
+ sheet('自动检测系统开关',`<p class="checkText">只影响状态显示，不会更改无障碍授权或停用支付识别。</p>
+ ${option('setMonitor','关闭 · 仅看服务连接','off',on?'':icon('tick',18))}
+ <p class="muted checkText">默认方式。应用不读取或监听系统开关。返回应用或刷新时更新连接状态，通知可能保留上次结果。</p>
+ ${option('setMonitor','开启 · 监听开关变化','on',on?icon('tick',18):'')}
+ <p class="muted checkText">沿用 2.2.2 的检测方式，读取开关并自动更新通知。切换方式后重新记录连接时间。</p>`);
 }
 function updateHealth(){
  const el=$('#healthCard');
@@ -185,11 +202,11 @@ function diagnose(){
   .filter(([,t])=>t>0&&(!h.attempt||t>=h.attempt)).sort((a,b)=>a[1]-b[1]);
  const summary=h.description||(h.live?'已连接':h.enabled===1?'已开启，尚未连接':h.enabled===0?'开关未开启':'未连接，开关状态未知');
  sheet('本机诊断',`<div class="healthReport">
- ${line('支付识别 2.2.2',summary)}
+ ${line('支付识别 2.2.3',summary)}
  ${line('无障碍服务回调',h.boundNow?'已连接':'未连接')}
  ${line('支付通知',h.listener?'已连接':'未连接')}
- ${line('最近 1 分钟开关变化',(h.flips||0)+' 次')}
- <p class="muted">${h.attempt?'从应用最近一次打开系统设置起':'本机最近记录'}，每项仅保留最后一次时间。未记录的变化可能未被系统通知。</p>
+ ${h.monitoring===false?line('自动检测系统开关','已暂停'):line('最近 1 分钟开关变化',(h.flips||0)+' 次')}
+ <p class="muted">${h.attempt?'从应用最近一次打开系统设置起':'本机最近记录'}，每项仅保留最后一次时间。${h.monitoring===false?'仅显示当前进程收到的服务回调，进程退出后清空。':'未记录的变化可能未被系统通知。'}</p>
  ${events.map(([label,t])=>line(label,time(t))).join('')||'<p>暂无服务记录</p>'}
  ${h.fault?line('最近处理异常',h.detail)+line('异常时间',time(h.fault)):''}
  ${h.exit?line('应用历史退出',h.reason)+line('退出时间',time(h.exit))+'<p class="muted">此记录可能来自旧版本或其他功能，无法单独证明开关关闭的原因。</p>':''}
@@ -534,7 +551,7 @@ function choiceBadge(key,v,cat){
 function rowIcon(a,v){
  if(a==='wallet')return choiceBadge('account',v);
  const name={records:'list',accounts:'wallet',stats:'stats',budget:'book',settings:'settings',auto:'phone',light:'sun',dark:'moon',notify:'bell',listener:'bell',access:'user',refresh:'undo',notification:'bell',overlay:'note'}[v]||
- ({import:'import',csv:'note',theme:'sun',review:'bell',cleanup:'search',transfer:'transfer',hide:'eye',background:'photo',chartStyle:v})[a]||'grid';
+ ({import:'import',csv:'note',theme:'sun',review:'bell',monitorMenu:'settings',setMonitor:'settings',cleanup:'search',transfer:'transfer',hide:'eye',background:'photo',chartStyle:v})[a]||'grid';
  return '<span class="badge">'+icon(name,18)+'</span>';
 }
 function select(key,items,v,cat=''){
@@ -655,7 +672,8 @@ const actions={
  background:()=>openBackground(),choosePhoto:()=>api('choosePhoto'),
  restore:()=>openBackground({focus:50,shade:40}),applyCover:saveCover,
  close:closeSheet,back:()=>go(['wallet','pending'].includes(page)?'accounts':'home'),
- diagnose,recheck:()=>{updateHealth();tip('已重新检测')}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
+ monitorMenu,setMonitor:v=>{api('monitor',{value:v==='on'});closeSheet();updateHealth();tip(v==='on'?'已开启自动检测':'已关闭自动检测')},
+ diagnose,recheck:()=>{updateHealth();api('refresh');tip('已刷新连接状态')}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
  theme,setTheme:v=>persist('theme',{value:v}),
  review:()=>sheet('识别提醒',option('setReview','底部弹窗','overlay')+option('setReview','通知栏确认','notification')),
  setReview:v=>persist('review',{value:v},'已保存'),system:v=>{api(v);if(v==='refresh')tip('已刷新')},

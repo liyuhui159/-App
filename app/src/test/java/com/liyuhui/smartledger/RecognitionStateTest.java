@@ -41,6 +41,14 @@ public final class RecognitionStateTest {
         check(46000,-1,true,false,ACTIVE);
         check(47000,0,true,false,CHECKING);
         check(50000,0,true,false,UNKNOWN);
+        for(boolean live:new boolean[]{false,true})for(boolean listener:new boolean[]{false,true}){
+            RecognitionState.State s=RecognitionState.snapshot(live,listener);
+            if(s.enabled!=-1 || s.retry!=0 || s.live!=live || s.listener!=listener
+                || s.mode!=(live?ACTIVE:listener?NOTICES:DETACHED)
+                || s.description().contains("开关已开") || s.description().contains("已关闭"))
+                throw new AssertionError("Unexpected passive state "+s.mode);
+            count++;
+        }
         System.out.println(count+" recognition state checks passed");
     }
 }

@@ -23,14 +23,18 @@ final class RecognitionState {
             switch(mode){
                 case ACTIVE: return listener?"支付页面与支付通知均已连接":"支付页面识别已连接";
                 case NOTICES: return enabled==0?"无障碍已关闭，仅识别支持的支付通知":
-                    enabled==1?"无障碍未连接，支付通知可用":"开关状态未知，支付通知可用";
+                    enabled==1?"无障碍未连接，支付通知可用":"仅支付通知已连接";
                 case WAITING: return listener?"等待无障碍连接，支付通知可用":"等待系统连接支付识别服务";
-                case DETACHED: return "系统开关已开，服务尚未连接";
+                case DETACHED: return enabled==1?"系统开关已开，服务尚未连接":"页面识别和支付通知均未连接";
                 case OFF: return "无障碍已关闭，支付通知未连接";
                 case UNKNOWN: return "请到自动记账设置核对系统状态";
                 default: return "正在核对服务状态";
             }
         }
+    }
+    // No settings query or delayed retry in callback-only mode.
+    static State snapshot(boolean live,boolean listener){
+        return new State(-1,live,listener,live?Mode.ACTIVE:listener?Mode.NOTICES:Mode.DETACHED,0);
     }
     private int previous=-2;
     private boolean wasLive, wasListener;

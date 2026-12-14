@@ -442,6 +442,9 @@ public class MainActivity extends Activity {
                 String val = o.optString("value","");
                 switch (op) {
                     case "load": return snapshot().toString();
+                    case "monitor":
+                        if(health!=null)health.setMonitoring(o.getBoolean("value"));
+                        break;
                     case "health": return AccessHealth.read(MainActivity.this,o.optBoolean("details")).toString();
                     case "catalog": return asset("categories.json");
                     case "cover":
