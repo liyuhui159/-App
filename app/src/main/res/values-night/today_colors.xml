@@ -1,0 +1,13 @@
+<resources>
+    <color name="today_in">#47D4B4</color>
+    <color name="today_in_stroke">#9947D4B4</color>
+    <color name="today_in_soft">#1547D4B4</color>
+    <color name="today_out">#FF9084</color>
+    <color name="today_out_stroke">#99FF9084</color>
+    <color name="today_out_soft">#15FF9084</color>
+    <color name="today_net">#93C9FD</color>
+    <color name="today_net_stroke">#9993C9FD</color>
+    <color name="today_net_soft">#1593C9FD</color>
+    <color name="today_quiet">#BBC3D0</color>
+    <color name="today_check">#F3BE63</color>
+</resources>

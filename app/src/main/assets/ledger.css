@@ -191,7 +191,7 @@ html.reviewing,html.reviewing body{background:transparent}
  .reviewFooter button{min-height:40px}
 }
 .healthLink{color:var(--accent);min-height:40px;gap:3px}
-.healthGrid{display:grid;grid-template-columns:1fr 1fr;border-radius:16px;padding:12px 0;margin-top:8px;background:var(--field);text-align:center;font-size:12px;color:var(--soft)}
+.healthGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:16px;padding:12px 0;margin-top:8px;background:var(--field);text-align:center;font-size:12px;color:var(--soft)}
 .healthGrid strong{display:block;margin-top:3px;font-size:16px;font-weight:500;color:var(--ink)}
 .healthGrid strong.in{color:var(--in)}
 .healthGrid>div+div{border-left:1px solid var(--track)}

@@ -153,31 +153,29 @@ function quickEditor(){
 }
 function serviceState(h){
  const live=!!h.live;
- const setting=h.enabled===1?'已开启':h.enabled===0?'未开启':'无法读取';
+ const checking=h.mode==='CHECKING',waiting=h.mode==='WAITING';
+ const setting=checking?'检测中':h.enabled===1?'已开启':h.enabled===0?'未开启':'无法读取';
  const changed=h.attempt>0 && h.on>=h.attempt && h.off>=h.on && h.enabled===0;
- let info='请在系统中选择「灵犀记账 2.2.1 · 支付识别」，开启服务本身。授权后，应用可读取支持的支付应用中的页面文字。';
- if(live)info='可用模拟转账检查弹窗和编辑流程。自测不会写入账本。';
+ let info='请在系统中选择「灵犀记账 2.2.2 · 支付识别」，开启服务本身。授权后，应用可读取支持的支付应用中的页面文字。';
+ if(checking && h.flips>=4)info='最近一分钟内多次观察到无障碍开关变化，请查看本机诊断。';
+ else if(checking)info='正在核对系统开关和服务连接，请稍候。';
+ else if(h.mode==='UNKNOWN')info='系统状态暂时无法确认，请查看本机诊断或重新检测。';
+ else if(live)info='可用模拟转账检查弹窗和编辑流程。自测不会写入账本。';
  else if(h.enabled===1)info='系统已开启，服务尚未连接。请稍等几秒，若仍未连接，可查看本机诊断。';
  else if(changed)info='本次检测到开关先开启、后关闭。请查看本机诊断，核对服务有没有连接过。';
  else if(h.attempt)info='当前未检测到服务连接。请核对所选版本及系统提示，或查看本机诊断。';
- return `<div class="between"><h2>支付识别</h2>${button('diagnose','本机诊断 '+icon('right',15),'row healthLink')}</div>
- <div class="healthGrid"><div>系统开关<strong>${setting}</strong></div><div>服务连接<strong class="${live?'in':''}">${live?'已连接':'未连接'}</strong></div></div>
+ if(h.listener&&!live&&!checking)info+=' 支付通知已连接，可辅助识别部分账单。';
+ return `<div class="between"><h2>自动记账 · ${esc(h.label||(live?'已开启':'未连接'))}</h2>${button('diagnose','本机诊断 '+icon('right',15),'row healthLink')}</div>
+ <div class="healthGrid"><div>无障碍开关<strong>${setting}</strong></div><div>页面识别<strong class="${live?'in':''}">${live?'已连接':checking?'检测中':waiting?'连接中':'未连接'}</strong></div><div>支付通知<strong class="${h.listener?'in':''}">${h.listener?'已连接':checking?'检测中':'未连接'}</strong></div></div>
  <p class="muted checkText">${info}</p>
  <div class="row testActions">${button('system',live?'识别自测':'无障碍设置','primary grow',live?'demo':'access')}${button('recheck','重新检测','secondary')}</div>`;
 }
-let watchHealth;
+function updateHealth(){
+ const el=$('#healthCard');
+ if(el)el.innerHTML=serviceState(api('health'));
+}
 function recognitionPanel(){
- const h=api('health');
- clearInterval(watchHealth);
- watchHealth=setInterval(()=>{
-  const el=$('#healthCard');
-  if(!el){clearInterval(watchHealth);return}
-  if(document.hidden||!layer.hidden)return;
-  const content=serviceState(api('health'));
-  if(content!==last){el.innerHTML=content;last=content}
- },1500);
- let last=serviceState(h);
- return panel(`<div id="healthCard">${last}</div>`);
+ return panel(`<div id="healthCard">${serviceState(api('health'))}</div>`);
 }
 function diagnose(){
  const h=api('health',{details:true});
@@ -185,9 +183,12 @@ function diagnose(){
  const time=t=>t?timeText(t).replace('T',' ')+':'+pad(new Date(t).getSeconds()):'未记录';
  const events=[['进入无障碍设置',h.attempt],['观察到开启',h.on],['观察到关闭',h.off],['服务创建',h.created],['连接成功',h.bound],['解除连接',h.unbound],['服务销毁',h.destroyed]]
   .filter(([,t])=>t>0&&(!h.attempt||t>=h.attempt)).sort((a,b)=>a[1]-b[1]);
- const summary=h.live?'已连接':h.enabled===1?'已开启，尚未连接':h.enabled===0?'开关未开启':'未连接，开关状态未知';
+ const summary=h.description||(h.live?'已连接':h.enabled===1?'已开启，尚未连接':h.enabled===0?'开关未开启':'未连接，开关状态未知');
  sheet('本机诊断',`<div class="healthReport">
- ${line('支付识别 2.2.1',summary)}
+ ${line('支付识别 2.2.2',summary)}
+ ${line('无障碍服务回调',h.boundNow?'已连接':'未连接')}
+ ${line('支付通知',h.listener?'已连接':'未连接')}
+ ${line('最近 1 分钟开关变化',(h.flips||0)+' 次')}
  <p class="muted">${h.attempt?'从应用最近一次打开系统设置起':'本机最近记录'}，每项仅保留最后一次时间。未记录的变化可能未被系统通知。</p>
  ${events.map(([label,t])=>line(label,time(t))).join('')||'<p>暂无服务记录</p>'}
  ${h.fault?line('最近处理异常',h.detail)+line('异常时间',time(h.fault)):''}
@@ -654,7 +655,7 @@ const actions={
  background:()=>openBackground(),choosePhoto:()=>api('choosePhoto'),
  restore:()=>openBackground({focus:50,shade:40}),applyCover:saveCover,
  close:closeSheet,back:()=>go(['wallet','pending'].includes(page)?'accounts':'home'),
- diagnose,recheck:()=>{render();tip('已重新检测')}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
+ diagnose,recheck:()=>{updateHealth();tip('已重新检测')}, menu, go:v=>{const scope=page==='stats'&&v==='records';go(v);if(scope){periodFilter=month;render()}},
  theme,setTheme:v=>persist('theme',{value:v}),
  review:()=>sheet('识别提醒',option('setReview','底部弹窗','overlay')+option('setReview','通知栏确认','notification')),
  setReview:v=>persist('review',{value:v},'已保存'),system:v=>{api(v);if(v==='refresh')tip('已刷新')},

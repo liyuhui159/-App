@@ -11,9 +11,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.List;
+import android.widget.RemoteViews;
 import java.util.Locale;
 
 public class QuickNotificationHelper {
@@ -24,43 +22,94 @@ public class QuickNotificationHelper {
     private static final int GREEN = 0xff00c2a8;
     private static final int RED = 0xfff55b5b;
 
-    public static void show(Context context) {
-        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) return;
+    private static final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    public static void show(Context context) { show(context,null); }
+    static void show(Context context,Runnable done) {
+        Context app=context.getApplicationContext();
+        worker.execute(()->{
+            try { publish(app); }
+            catch(RuntimeException | LinkageError ex){AccessHealth.problem(app,"今日收支",ex);}
+            finally { if(done!=null)done.run(); }
+        });
+    }
+    private static void publish(Context c) {
+        RecognitionState.State state=AccessHealth.get(c).sample(false);
+        NotificationManager manager=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if(manager==null || Build.VERSION.SDK_INT>=24 && !manager.areNotificationsEnabled())return;
         ensureChannels(manager);
-
-        PendingIntent openApp = PendingIntent.getActivity(context, 1, mainIntent(context), flags());
-        PendingIntent expense = PendingIntent.getActivity(context, 2, quickIntent(context, "支出"), flags());
-        PendingIntent income = PendingIntent.getActivity(context, 3, quickIntent(context, "收入"), flags());
-
-        Today today = todayTotals(context);
-        String incomeText = "🟢 收入 " + money(today.income);
-        String expenseText = "🔴 支出 " + money(today.expense);
-        String balanceText = "结余 " + money(today.income - today.expense);
-        SpannableString line = coloredLine(incomeText + "  " + expenseText + "  " + balanceText);
-
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(context, CHANNEL_ID)
-                : new Notification.Builder(context);
-
-        Notification.BigTextStyle style = new Notification.BigTextStyle()
-                .bigText(coloredLine("🟢 今日收入：" + money(today.income)
-                        + "\n🔴 今日支出：" + money(today.expense)
-                        + "\n今日结余：" + money(today.income - today.expense)
-                        + "\n点通知主体进入 App；下方按钮快速记账。"))
-                .setBigContentTitle("灵犀记账 · 今日收支");
-
-        builder.setSmallIcon(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground)
-                .setContentTitle("灵犀记账 · 今日收支")
-                .setContentText(line)
-                .setStyle(style)
-                .setContentIntent(openApp)
-                .setOngoing(false)
-                .setAutoCancel(false)
-                .addAction(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground, "记支出", expense)
-                .addAction(com.liyuhui.smartledger.R.drawable.ic_launcher_foreground, "记收入", income);
-
-        try { manager.notify(NOTIFICATION_ID, builder.build()); } catch(SecurityException ignored){}
+        boolean hidden=c.getSharedPreferences(MainActivity.PREFS,Context.MODE_PRIVATE).getBoolean("hidden",false);
+        long[] amounts=hidden?new long[3]:todayTotals(c);
+        String[] labels={"收入","支出","结余"};
+        String[] exact=new String[3];
+        String[] shortText=new String[3];
+        StringBuilder summary=new StringBuilder();
+        StringBuilder large=new StringBuilder();
+        for(int i=0;i<3;i++){
+            exact[i]=hidden?"••••":formatCents(amounts[i]);
+            shortText[i]=hidden?exact[i]:compact(amounts[i]);
+            String entry=labels[i]+" "+exact[i];
+            if(i>0)summary.append("  ");
+            summary.append(entry);
+            if(!shortText[i].equals(exact[i])){
+                if(large.length()>0)large.append('\n');
+                large.append(entry);
+            }
+        }
+        PendingIntent app=PendingIntent.getActivity(c,1,mainIntent(c),flags());
+        PendingIntent expense=PendingIntent.getActivity(c,2,quickIntent(c,"支出"),flags());
+        PendingIntent income=PendingIntent.getActivity(c,3,quickIntent(c,"收入"),flags());
+        Intent settings=mainIntent(c).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("open_status",true);
+        PendingIntent status=PendingIntent.getActivity(c,4,settings,flags());
+        String title="今日收支 · 自动记账"+state.mode.label;
+        Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(c,CHANNEL_ID):new Notification.Builder(c);
+        b.setSmallIcon(R.drawable.ic_status_ledger).setContentTitle(title).setContentText(summary.toString())
+            .setContentIntent(app).setOnlyAlertOnce(true).setShowWhen(false).setAutoCancel(false)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(false)
+            .addAction(R.drawable.ic_status_ledger,"记支出",expense)
+            .addAction(R.drawable.ic_status_ledger,"记收入",income);
+        int tint=R.color.today_quiet;
+        switch(state.mode){
+            case ACTIVE:tint=R.color.today_in;break;
+            case NOTICES:tint=R.color.today_net;break;
+            case DETACHED:case UNKNOWN:case WAITING:tint=R.color.today_check;break;
+            default:break;
+        }
+        int[] ids={R.id.total_in,R.id.total_out,R.id.total_net};
+        RemoteViews small=new RemoteViews(c.getPackageName(),R.layout.today_compact);
+        RemoteViews big=new RemoteViews(c.getPackageName(),R.layout.today_expanded);
+        for(RemoteViews v:new RemoteViews[]{small,big}){
+            v.setTextViewText(R.id.auto_status,"●  自动记账 · "+state.mode.label);
+            v.setTextColor(R.id.auto_status,c.getColor(tint));
+            v.setContentDescription(R.id.auto_status,"自动记账"+state.mode.label+"，点击查看设置");
+            v.setOnClickPendingIntent(R.id.auto_status,status);
+            for(int i=0;i<3;i++){
+                v.setTextViewText(ids[i],v==big?shortText[i]:labels[i]+" "+shortText[i]);
+                v.setContentDescription(ids[i],labels[i]+(hidden?"金额已隐藏":exact[i]+"元"));
+            }
+        }
+        big.setTextViewText(R.id.status_note,state.description()+"   ›");
+        big.setOnClickPendingIntent(R.id.status_note,status);
+        if(large.length()>0){
+            big.setViewVisibility(R.id.exact_amounts,android.view.View.VISIBLE);
+            big.setTextViewText(R.id.exact_amounts,large.toString());
+        }
+        if(Build.VERSION.SDK_INT>=24){
+            b.setStyle(new Notification.DecoratedCustomViewStyle()).setCustomContentView(small).setCustomBigContentView(big);
+            manager.notify(NOTIFICATION_ID,b.build());
+        }else{
+            Notification n=b.build();n.contentView=small;n.bigContentView=big;
+            manager.notify(NOTIFICATION_ID,n);
+        }
+    }
+    static String formatCents(long cents){
+        return java.math.BigDecimal.valueOf(cents,2).toPlainString();
+    }
+    static String compact(long cents){
+        String exact=formatCents(cents);
+        if(exact.length()<=8)return exact;
+        java.math.BigDecimal n=java.math.BigDecimal.valueOf(cents,2);
+        boolean yi=n.abs().compareTo(java.math.BigDecimal.valueOf(100000000))>=0;
+        return "≈"+n.movePointLeft(yi?8:4).setScale(1,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()+(yi?"亿":"万");
     }
 
     public static void clearReview(Context context) {
@@ -147,24 +196,30 @@ public class QuickNotificationHelper {
         }
     }
 
-    private static Today todayTotals(Context context) {
-        Today t = new Today();
-        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(new Date());
-        List<MainActivity.Entry> list = new MainActivity.LedgerDb(context).listEntries(10000, "", "全部");
-        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.CHINA);
-        for (MainActivity.Entry e : list) {
-            if (!today.equals(f.format(new Date(e.time)))) continue;
-            if ("收入".equals(e.type)) t.income += e.amount;
-            else t.expense += e.amount;
+    private static long[] todayTotals(Context c) {
+        java.util.Calendar day=java.util.Calendar.getInstance();
+        day.set(java.util.Calendar.HOUR_OF_DAY,0);day.set(java.util.Calendar.MINUTE,0);
+        day.set(java.util.Calendar.SECOND,0);day.set(java.util.Calendar.MILLISECOND,0);
+        String start=Long.toString(day.getTimeInMillis());
+        day.add(java.util.Calendar.DAY_OF_MONTH,1);
+        String end=Long.toString(day.getTimeInMillis());
+        long[] totals=new long[3];
+        String sql="SELECT type,SUM(CAST(ROUND(amount*100) AS INTEGER)) FROM entries WHERE time>=? AND time<? GROUP BY type";
+        try(MainActivity.LedgerDb db=new MainActivity.LedgerDb(c);
+            android.database.Cursor rows=db.getReadableDatabase().rawQuery(sql,new String[]{start,end})){
+            while(rows.moveToNext()){
+                if("收入".equals(rows.getString(0)))totals[0]=rows.getLong(1);
+                if("支出".equals(rows.getString(0)))totals[1]=rows.getLong(1);
+            }
         }
-        return t;
+        totals[2]=totals[0]-totals[1];
+        return totals;
     }
 
     private static String money(double v) {
         return "¥" + String.format(Locale.CHINA, "%.2f", v);
     }
 
-    private static class Today { double income; double expense; }
 
     private static Intent mainIntent(Context context) {
         Intent intent = new Intent(context, MainActivity.class);

@@ -1,0 +1,68 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="26dp"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_height="match_parent" android:includeFontPadding="false"
+            android:textAppearance="@android:style/TextAppearance.Material.Notification.Title" android:maxLines="1" android:ellipsize="end" android:textSize="14sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="14sp"
+            android:autoSizeStepGranularity="1sp" android:layout_weight="1" android:textStyle="bold" android:gravity="start|center_vertical" android:text="今日收支 (元)"/>
+        <TextView android:layout_width="0dp" android:layout_height="match_parent" android:includeFontPadding="false"
+            android:textColor="@color/today_quiet" android:maxLines="1" android:ellipsize="end" android:textSize="13sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="13sp"
+            android:autoSizeStepGranularity="1sp" android:layout_weight="1.35" android:gravity="end|center_vertical" android:id="@+id/auto_status" android:fontFamily="sans-serif-medium"/>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="90dp"
+        android:layout_marginTop="8dp" android:orientation="horizontal">
+        <FrameLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" >
+            <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitCenter" android:src="@drawable/today_in_ring" android:importantForAccessibility="no"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center"
+                android:layout_gravity="center" android:orientation="vertical">
+                <TextView android:layout_width="match_parent" android:layout_height="18dp" android:includeFontPadding="false"
+            android:textColor="@color/today_in" android:maxLines="1" android:ellipsize="end" android:textSize="12sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="1sp" android:text="收入" android:gravity="center" android:importantForAccessibility="no"/>
+                <TextView android:layout_width="match_parent" android:layout_height="21dp" android:includeFontPadding="false"
+            android:textColor="@color/today_in" android:maxLines="1" android:ellipsize="end" android:textSize="15sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="15sp"
+            android:autoSizeStepGranularity="1sp" android:id="@+id/total_in" android:gravity="center" android:paddingLeft="6dp" android:paddingRight="6dp" android:textStyle="bold"/>
+            </LinearLayout>
+        </FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginStart="5dp">
+            <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitCenter" android:src="@drawable/today_out_ring" android:importantForAccessibility="no"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center"
+                android:layout_gravity="center" android:orientation="vertical">
+                <TextView android:layout_width="match_parent" android:layout_height="18dp" android:includeFontPadding="false"
+            android:textColor="@color/today_out" android:maxLines="1" android:ellipsize="end" android:textSize="12sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="1sp" android:text="支出" android:gravity="center" android:importantForAccessibility="no"/>
+                <TextView android:layout_width="match_parent" android:layout_height="21dp" android:includeFontPadding="false"
+            android:textColor="@color/today_out" android:maxLines="1" android:ellipsize="end" android:textSize="15sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="15sp"
+            android:autoSizeStepGranularity="1sp" android:id="@+id/total_out" android:gravity="center" android:paddingLeft="6dp" android:paddingRight="6dp" android:textStyle="bold"/>
+            </LinearLayout>
+        </FrameLayout>
+        <FrameLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent" android:layout_marginStart="5dp">
+            <ImageView android:layout_width="match_parent" android:layout_height="match_parent"
+                android:scaleType="fitCenter" android:src="@drawable/today_net_ring" android:importantForAccessibility="no"/>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center"
+                android:layout_gravity="center" android:orientation="vertical">
+                <TextView android:layout_width="match_parent" android:layout_height="18dp" android:includeFontPadding="false"
+            android:textColor="@color/today_net" android:maxLines="1" android:ellipsize="end" android:textSize="12sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="1sp" android:text="结余" android:gravity="center" android:importantForAccessibility="no"/>
+                <TextView android:layout_width="match_parent" android:layout_height="21dp" android:includeFontPadding="false"
+            android:textColor="@color/today_net" android:maxLines="1" android:ellipsize="end" android:textSize="15sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="15sp"
+            android:autoSizeStepGranularity="1sp" android:id="@+id/total_net" android:gravity="center" android:paddingLeft="6dp" android:paddingRight="6dp" android:textStyle="bold"/>
+            </LinearLayout>
+        </FrameLayout>
+    </LinearLayout>
+    <TextView android:layout_width="match_parent" android:layout_height="24dp" android:includeFontPadding="false"
+            android:textColor="@color/today_quiet" android:maxLines="1" android:ellipsize="end" android:textSize="12sp"
+            android:autoSizeTextType="uniform" android:autoSizeMinTextSize="8sp" android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="1sp" android:id="@+id/status_note" android:layout_marginTop="6dp" android:gravity="center_vertical"/>
+    <TextView android:id="@+id/exact_amounts" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:visibility="gone" android:textSize="12sp" android:textColor="@color/today_quiet"/>
+</LinearLayout>

@@ -45,6 +45,7 @@ public class BillAssistService extends AccessibilityService {
         super.onServiceConnected();
         active=new WeakReference<>(this);
         AccessHealth.mark(this,"bound");
+        AccessHealth.changed(this);
     }
     static boolean connected(){return active.get()!=null;}
     @Override public void onInterrupt(){stopScanning();dismiss();}
@@ -53,10 +54,12 @@ public class BillAssistService extends AccessibilityService {
         stopScanning();dismiss();main.removeCallbacksAndMessages(null);
         windows=null;
         AccessHealth.mark(this,"unbound");
+        AccessHealth.changed(this);
         return super.onUnbind(intent);
     }
     @Override public void onDestroy(){
         AccessHealth.mark(this,"destroyed");
+        AccessHealth.changed(this);
         if(active.get()==this)active.clear();
         stopScanning();dismiss();main.removeCallbacksAndMessages(null);super.onDestroy();
     }

@@ -12,7 +12,8 @@ public class QuickBootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || "com.liyuhui.smartledger.SHOW_QUICK_LEDGER".equals(action)) {
-            QuickNotificationHelper.show(context);
+            PendingResult pending=goAsync();
+            QuickNotificationHelper.show(context,pending::finish);
         }
     }
 }

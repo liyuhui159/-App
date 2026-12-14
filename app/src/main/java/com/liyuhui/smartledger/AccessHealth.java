@@ -20,9 +20,56 @@ import org.json.JSONObject;
 final class AccessHealth extends ContentObserver {
     private static final String KEY=Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES;
     private final Context app;
-    AccessHealth(Context c) {
+    // One process-wide observer so the notification keeps working without an open Activity.
+    private static AccessHealth shared;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final RecognitionState tracker=new RecognitionState();
+    private final java.util.Set<MainActivity> screens=java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private final Runnable update=()->sample();
+    private final Runnable signal=()->sample();
+    private RecognitionState.State last;
+    private AccessHealth(Context c) {
         super(new Handler(Looper.getMainLooper()));
         app=c.getApplicationContext();
+        try { app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(KEY),false,this); }
+        catch(RuntimeException ignored) {}
+        android.content.IntentFilter dates=new android.content.IntentFilter();
+        dates.addAction(android.content.Intent.ACTION_DATE_CHANGED);
+        dates.addAction(android.content.Intent.ACTION_TIME_CHANGED);
+        dates.addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED);
+        android.content.BroadcastReceiver clock=new android.content.BroadcastReceiver(){
+            @Override public void onReceive(Context c,android.content.Intent intent){QuickNotificationHelper.show(c);}
+        };
+        try {
+            if(Build.VERSION.SDK_INT>=33)app.registerReceiver(clock,dates,Context.RECEIVER_NOT_EXPORTED);
+            else app.registerReceiver(clock,dates);
+        } catch(RuntimeException ignored){}
+    }
+    static synchronized AccessHealth get(Context c){
+        if(shared==null)shared=new AccessHealth(c);
+        return shared;
+    }
+    void attach(MainActivity a){screens.add(a);}
+    void detach(MainActivity a){screens.remove(a);}
+    static void changed(Context c){
+        AccessHealth h=get(c);
+        h.handler.removeCallbacks(h.signal);
+        h.handler.postDelayed(h.signal,180);
+    }
+    RecognitionState.State sample(){return sample(true);}
+    synchronized RecognitionState.State sample(boolean postNotification){
+        RecognitionState.State s=tracker.sample(observe(app),BillAssistService.connected(),
+            MainActivity.AutoLedgerNotificationService.connected(),android.os.SystemClock.elapsedRealtime());
+        handler.removeCallbacks(update);
+        if(s.retry>0)handler.postDelayed(update,s.retry);
+        if(!s.same(last)){
+            last=s;
+            handler.post(()->{
+                for(MainActivity a:screens)if(a!=null)a.refreshHealth();
+                if(postNotification)QuickNotificationHelper.show(app);
+            });
+        }
+        return s;
     }
     private static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("access_health_221",Context.MODE_PRIVATE);
@@ -39,19 +86,11 @@ final class AccessHealth extends ContentObserver {
             p.edit().putLong("fault",now).putString("detail",stage+" · "+error.getClass().getSimpleName()).apply();
         } catch(RuntimeException ignored) {}
     }
-    void start() {
-        try { app.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(KEY),false,this); }
-        catch(RuntimeException ignored) {}
-    }
-    void stop() {
-        try { app.getContentResolver().unregisterContentObserver(this); }
-        catch(RuntimeException ignored) {}
-    }
     void begin() {
         mark(app,"attempt");
         observe(app);
     }
-    @Override public void onChange(boolean selfChange) { observe(app); }
+    @Override public void onChange(boolean selfChange) { observe(app); changed(app); }
 
     // The installed application ID can differ from the service's Java package.
     private static int enabled(Context c) {
@@ -67,6 +106,7 @@ final class AccessHealth extends ContentObserver {
         // A missing manager entry can also mean that binding has not finished.
         try {
             AccessibilityManager m=(AccessibilityManager)c.getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if(!m.isEnabled())return 0;
             for(AccessibilityServiceInfo i:m.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
                 ServiceInfo s=i.getResolveInfo().serviceInfo;
                 if(own.equals(new ComponentName(s.packageName,s.name)))return 1;
@@ -74,19 +114,37 @@ final class AccessHealth extends ContentObserver {
         } catch(RuntimeException ignored) {}
         return -1;
     }
+    private static final java.util.ArrayDeque<Long> changes=new java.util.ArrayDeque<>();
+    private static synchronized int flipCount(){
+        long threshold=android.os.SystemClock.elapsedRealtime()-60000;
+        while(!changes.isEmpty()&&changes.peekFirst()<threshold)changes.removeFirst();
+        return changes.size();
+    }
+    private static boolean observed;
     private static synchronized int observe(Context c) {
         int value=enabled(c);
         if(value>=0)try {
             SharedPreferences p=prefs(c);
-            if(value!=p.getInt("last",-1))
+            int previous=p.getInt("last",-1);
+            if(value!=previous){
+                if(observed && previous!=-1){
+                    flipCount();
+                    if(changes.size()>=120)changes.removeFirst();
+                    changes.addLast(android.os.SystemClock.elapsedRealtime());
+                }
                 p.edit().putInt("last",value).putLong(value==1?"on":"off",System.currentTimeMillis()).apply();
+            }
+            observed=true;
         }catch(RuntimeException ignored){}
         return value;
     }
     static JSONObject read(Context c,boolean details)throws JSONException {
-        int state=observe(c);
+        RecognitionState.State state=get(c).sample();
         SharedPreferences p=prefs(c);
-        JSONObject j=new JSONObject().put("enabled",state).put("live",BillAssistService.connected());
+        JSONObject j=new JSONObject().put("enabled",state.enabled).put("live",state.live)
+            .put("listener",state.listener).put("mode",state.mode.name()).put("label",state.mode.label)
+            .put("description",state.description()).put("flips",flipCount())
+            .put("boundNow",BillAssistService.connected());
         for(String k:new String[]{"attempt","on","off","created","bound","unbound","destroyed","fault"})
             j.put(k,p.getLong(k,0));
         j.put("detail",p.getString("detail",""));

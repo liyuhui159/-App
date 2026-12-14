@@ -79,8 +79,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         if(!quick()){
-            health=new AccessHealth(this);
-            health.start();
+            health=AccessHealth.get(this);
+            health.attach(this);
         }
         db = new LedgerDb(this);
         web = new WebView(this);
@@ -106,7 +106,7 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return true; }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; }
-            @Override public void onPageFinished(WebView v, String url) { ready = true; }
+            @Override public void onPageFinished(WebView v, String url) { ready = true; openStatus(); }
         });
         web.addJavascriptInterface(new Bridge(),"Ledger");
         try {
@@ -117,10 +117,29 @@ public class MainActivity extends Activity {
         if (!quick() && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},33);
     }
+    @Override public void onRequestPermissionsResult(int request,String[] names,int[] result){
+        super.onRequestPermissionsResult(request,names,result);
+        if(request==33 && result.length>0 && result[0]==PackageManager.PERMISSION_GRANTED)
+            QuickNotificationHelper.show(this);
+    }
+    void refreshHealth(){
+        if(ready && !quick())web.evaluateJavascript("window.updateHealth && updateHealth()",null);
+    }
     @Override protected void onResume() {
         super.onResume();
         if (!quick() && web != null && ready) web.evaluateJavascript("window.refreshLedger && refreshLedger()",null);
         if(!quick())QuickNotificationHelper.show(this);
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if(ready)openStatus();
+    }
+    private void openStatus(){
+        if(!quick() && getIntent().getBooleanExtra("open_status",false)){
+            getIntent().removeExtra("open_status");
+            web.evaluateJavascript("if(window.go && layer.hidden)go('settings')",null);
+        }
     }
     @Override public void onBackPressed() {
         if (!ready) { finish(); return; }
@@ -129,7 +148,7 @@ public class MainActivity extends Activity {
         });
     }
     @Override protected void onDestroy() {
-        if(health!=null)health.stop();
+        if(health!=null)health.detach(this);
         ready = false;
         web.removeJavascriptInterface("Ledger");
         web.destroy();
@@ -442,6 +461,7 @@ public class MainActivity extends Activity {
                         if ("hidden".equals(op)) prefs.edit().putBoolean("hidden",o.optBoolean("value")).apply();
                         else if ("review".equals(op)) setReviewMode(MainActivity.this,val);
                         else prefs.edit().putString("period".equals(op) ? KEY_CHART_PERIOD : "theme",val).apply();
+                        if ("hidden".equals(op)) QuickNotificationHelper.show(MainActivity.this);
                         if ("theme".equals(op)) runOnUiThread(() -> systemAction(op,val));
                         break;
                     case "exitQuick":
@@ -518,7 +538,17 @@ public class MainActivity extends Activity {
         public void setBudget(String month, String category, double amount) { ContentValues v = new ContentValues(); v.put("month", month); v.put("category", category); v.put("amount", amount); getWritableDatabase().insertWithOnConflict("budgets", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
     }
     public static class AutoLedgerNotificationService extends android.service.notification.NotificationListenerService {
-        @Override public void onListenerConnected(){super.onListenerConnected();QuickNotificationHelper.show(this);}
+        private static volatile AutoLedgerNotificationService listener;
+        static boolean connected(){return listener!=null;}
+        @Override public void onListenerConnected(){
+            super.onListenerConnected();listener=this;AccessHealth.changed(this);
+        }
+        private void disconnected(){
+            if(listener==this){listener=null;AccessHealth.changed(this);}
+        }
+        @Override public void onListenerDisconnected(){disconnected();}
+        @Override public boolean onUnbind(Intent i){disconnected();return super.onUnbind(i);}
+        @Override public void onDestroy(){disconnected();super.onDestroy();}
         @Override public void onNotificationPosted(android.service.notification.StatusBarNotification sbn){
             try { readNotification(sbn); }
             catch(RuntimeException|LinkageError ex){AccessHealth.problem(this,"支付通知",ex);}
