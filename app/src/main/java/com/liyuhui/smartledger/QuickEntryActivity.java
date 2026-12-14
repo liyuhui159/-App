@@ -42,7 +42,29 @@ public class QuickEntryActivity extends Activity {
 
     private Spinner typeSpinner;
     private Spinner categorySpinner;
-    private Spinner accountSpinner;
+    private Spinner accountSpinner, subSpinner;
+    private final java.util.List<String> subValues=new java.util.ArrayList<>();
+    private String lastCategory="", originalSub="", originalCategory="";
+    private org.json.JSONObject catalog;
+    private void updateSubs(){
+        String category=CATEGORIES[categorySpinner.getSelectedItemPosition()];
+        if(category.equals(lastCategory))return;
+        lastCategory=category;
+        java.util.List<String> labels=new java.util.ArrayList<>();
+        subValues.clear();
+        subValues.add(""); labels.add("🏷️ 不选小类");
+        org.json.JSONObject options=catalog.optJSONObject(category);
+        if(options!=null){
+            java.util.Iterator<String> it=options.keys();
+            while(it.hasNext()){
+                String sub=it.next(); subValues.add(sub);labels.add(options.optString(sub)+" "+sub);
+            }
+        }
+        boolean keep=category.equals(originalCategory)&&!originalSub.isEmpty();
+        if(keep&&!subValues.contains(originalSub)){subValues.add(originalSub);labels.add("🏷️ "+originalSub);}
+        subSpinner.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+        if(keep)subSpinner.setSelection(subValues.indexOf(originalSub));
+    }
     private EditText amountInput;
     private EditText noteInput;
     private EditText dateInput;
@@ -93,6 +115,23 @@ public class QuickEntryActivity extends Activity {
 
         typeSpinner = spinner(new String[]{"💸 支出", "💰 收入"});
         categorySpinner = spinner(categoryItems());
+        try(java.io.InputStream in=getAssets().open("categories.json");
+            java.util.Scanner reader=new java.util.Scanner(in,"UTF-8")){
+            catalog=new org.json.JSONObject(reader.useDelimiter("\\A").next());
+        }catch(Exception e){catalog=new org.json.JSONObject();}
+        long editId=getIntent().getLongExtra("entry_id",-1L);
+        if(editId>0) {
+            try(MainActivity.LedgerDb helper=new MainActivity.LedgerDb(this);
+                android.database.Cursor cur=helper.getReadableDatabase().rawQuery("SELECT category,sub FROM entries WHERE id=?",new String[]{""+editId})){
+                if(cur.moveToFirst()){originalCategory=cur.getString(0);originalSub=cur.getString(1);}
+            }
+        }
+        subSpinner=spinner(new String[]{"🏷️ 不选小类"});
+        categorySpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(android.widget.AdapterView<?> a,android.view.View v,int i,long id){updateSubs();}
+            public void onNothingSelected(android.widget.AdapterView<?> a){}
+        });
+        updateSubs();
         accountSpinner = spinner(accountItems());
         amountInput = input("金额", true);
         noteInput = input("备注", false);
@@ -101,7 +140,8 @@ public class QuickEntryActivity extends Activity {
         dateInput.setInputType(InputType.TYPE_CLASS_DATETIME);
 
         card.addView(label("收支类型")); card.addView(typeSpinner);
-        card.addView(label("分类")); card.addView(categorySpinner);
+        card.addView(label("大类")); card.addView(categorySpinner);
+        card.addView(label("小类")); card.addView(subSpinner);
         card.addView(label("账户")); card.addView(accountSpinner);
         card.addView(label("金额")); card.addView(amountInput);
         card.addView(label("备注")); card.addView(noteInput);
@@ -304,7 +344,9 @@ public class QuickEntryActivity extends Activity {
         e.id = entryId;
         e.amount = amount;
         e.type = cleanSpinner(typeSpinner.getSelectedItem().toString());
-        e.category = cleanSpinner(categorySpinner.getSelectedItem().toString());
+        e.category = CATEGORIES[categorySpinner.getSelectedItemPosition()];
+        updateSubs();
+        e.sub = subValues.get(Math.max(0,subSpinner.getSelectedItemPosition()));
         e.account = ACCOUNTS[accountSpinner.getSelectedItemPosition()];
         e.note = noteInput.getText().toString().trim();
         e.source = getIntent().getStringExtra("source") == null ? (entryId > 0 ? "手动编辑" : "快捷记账") : getIntent().getStringExtra("source");
@@ -313,7 +355,7 @@ public class QuickEntryActivity extends Activity {
         MainActivity.LedgerDb db = new MainActivity.LedgerDb(this);
         if (entryId > 0) {
             ContentValues v = new ContentValues();
-            v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time);
+            v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("sub",e.sub); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time);
             SQLiteDatabase sql = db.getWritableDatabase();
             sql.update("entries", v, "id=?", new String[]{String.valueOf(entryId)});
             Toast.makeText(this, "已更新账目", Toast.LENGTH_SHORT).show();
@@ -327,7 +369,7 @@ public class QuickEntryActivity extends Activity {
 
     private String[] categoryItems() { String[] arr = new String[CATEGORIES.length]; for (int i = 0; i < CATEGORIES.length; i++) arr[i] = MainActivity.iconForCategory(CATEGORIES[i]) + " " + CATEGORIES[i]; return arr; }
     private String[] accountItems() { String[] arr = new String[ACCOUNTS.length]; for (int i = 0; i < ACCOUNTS.length; i++) arr[i] = iconForAccount(ACCOUNTS[i]) + " " + ACCOUNTS[i]; return arr; }
-    private String iconForAccount(String a) { if ("微信".equals(a)) return "💬"; if ("支付宝".equals(a)) return "🔵"; if ("银行卡".equals(a)) return "🏦"; if ("信用卡".equals(a)) return "💳"; if ("现金".equals(a)) return "💵"; return "📌"; }
+    private String iconForAccount(String a) { if ("花呗".equals(a)) return "🔷"; if ("微信".equals(a)) return "💬"; if ("支付宝".equals(a)) return "🔵"; if ("银行卡".equals(a)) return "🏦"; if ("信用卡".equals(a)) return "💳"; if ("现金".equals(a)) return "💵"; return "📌"; }
     private void setTypeSelection(String value) { typeSpinner.setSelection(indexOfClean(new String[]{"💸 支出", "💰 收入"}, value)); }
     private void setCategorySelection(String value) { categorySpinner.setSelection(indexOfClean(categoryItems(), value)); }
     private void setAccountSelection(String value) { int i = java.util.Arrays.asList(ACCOUNTS).indexOf(value); accountSpinner.setSelection(i<0?ACCOUNTS.length-1:i); }

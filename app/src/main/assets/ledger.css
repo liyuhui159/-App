@@ -93,3 +93,60 @@ nav .active svg{stroke-width:2.35}
 .sheet .item{padding-left:0;padding-right:0}
 .hero .assets>div{max-width:100%}
 .hero .assets>div:nth-child(2){margin-left:auto}
+
+/* Editable card cover */
+.hero>img,.hero>.veil{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;pointer-events:none}
+.hero>.veil{background:#061221;z-index:-1}
+.hero.custombg:before{background:linear-gradient(90deg,#06132c4d,transparent 80%),linear-gradient(transparent 60%,#06132c40)}
+.hero .changeCover{display:grid;place-items:center;position:absolute;top:4px;right:4px;width:40px;height:40px;opacity:1}
+.changeCover svg{width:30px;height:30px;padding:6px;background:#06102144;border-radius:50%}
+.hero .ico{transform:translateY(3px)}
+.preview{min-height:152px;justify-content:center}.sheet .actions .center{gap:7px}
+input[type=range]{padding:0;min-height:32px;accent-color:var(--accent);outline:none}
+
+/* Picker and form fields */
+.fieldCaption{display:flex;align-items:center;gap:5px}
+.fieldCaption svg{color:var(--accent)}
+.badge{width:30px;height:30px;display:inline-grid;place-items:center;flex:none;font-size:18px;border-radius:10px;background:var(--field);color:var(--accent)}
+.badge.out{color:var(--out);background:#f4685620}.badge.in{background:#20cdb020;color:var(--in)}
+.option>.row:first-child{gap:12px}.option .badge{background:var(--field)}
+.item .badge{height:36px;width:36px;border-radius:13px}
+.selectbox{display:block}
+.choice{width:100%;background:var(--field);font-size:15px;min-height:46px;border-radius:12px;padding:7px 9px;gap:7px;text-align:left}
+.choice>svg{color:var(--soft)}.choice .badge,.choice .brand{width:26px;height:26px;border-radius:9px}
+.choice .brand svg{width:23px;height:23px}
+#picker:not([hidden]){display:flex;position:fixed;inset:0;align-items:flex-end;justify-content:center;z-index:7;background:#050a147d}
+#picker .sheet{max-height:80%;box-shadow:0 -10px 48px #0002}
+.picktiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin-bottom:12px}
+.pickrow{position:relative;display:flex;align-items:center;gap:12px;min-height:54px}
+.pickrow.selected{background:var(--pill);color:var(--hi)}
+.pickrow>svg{margin-left:auto;color:var(--accent)}
+.picktiles .pickrow{flex-direction:column;justify-content:center;gap:5px;border-radius:14px;background:var(--field);min-height:80px;padding:9px 3px;font-size:13px}
+.picktiles .pickrow.selected{background:var(--pill);box-shadow:inset 0 0 0 1px var(--accent)}
+.picktiles .pickrow>svg{position:absolute;top:5px;right:5px;width:13px}
+.picktiles .badge{width:35px;height:35px;font-size:23px}
+.picktiles .badge svg{width:22px;height:22px}
+.pickrows .pickrow{width:100%;border-radius:12px;padding:10px 12px;font-size:16px;text-align:left}
+.pickrow>span{max-width:100%}
+#customSub{gap:8px}#customSub button{flex:none}
+@media(min-width:500px){.picktiles{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media(max-width:360px){.choice{font-size:14px;padding:7px;gap:4px}.picktiles{gap:6px}.picktiles .pickrow{font-size:12px}.choice .brand,.choice .badge{width:23px}}
+
+/* Each chart remembers its own presentation */
+[data-plot]{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+.chartbtn{gap:5px;flex:none;color:var(--accent);font-size:12px;border-radius:18px;background:var(--field);padding:7px 10px;min-height:34px}
+.plothead{margin-bottom:12px}
+.homeHead .tabs{margin:0;gap:16px}
+.homeHead{flex-wrap:wrap}.homeHead h3{flex:1}
+.homeHead .chartbtn{margin-left:6px}
+.drawing{position:relative}.drawing i{position:absolute;width:8px;height:8px;border-radius:50%;border:2px solid;background:var(--card);transform:translate(-50%,-50%)}
+.bars .ticks span,.bars .hit button:first-child,.bars .hit button:last-child{flex:1;text-align:center}
+.ranklist{max-height:210px;overflow:auto}
+.rank{display:block;text-align:left;width:100%;font-size:13px}
+.rank .track{height:8px;margin:6px 0 12px;border-radius:5px}.rank .track i{border-radius:5px}
+.compareBars,.compareLabels{position:relative;display:flex;text-align:center}
+.compareBars{height:115px;margin:15px 0 12px}
+.compareBars .col,.compareLabels span{flex:1;position:relative;font-size:13px}
+.compareBars .base{position:absolute;width:100%;border-top:1px dashed var(--soft);opacity:.45}
+.compareBars i{position:absolute;width:35%;left:32.5%;border-radius:4px}
+@media(max-width:375px){.homeHead .tabs{gap:12px}.homeHead .chartbtn{margin:0;font-size:0;gap:2px}.homeHead h3{font-size:13px}}

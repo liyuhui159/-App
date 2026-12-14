@@ -122,8 +122,108 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    // Only read the one URI chosen by the user. Store an app-private, downsampled copy.
+    private volatile String draftPhoto, savedPhoto;
+    private static final int PICK_BACKGROUND = 53;
+    private android.util.AtomicFile coverFile() {
+        return new android.util.AtomicFile(new File(getNoBackupFilesDir(),"ledger-cover.jpg"));
+    }
+    private synchronized String coverData() {
+        if (savedPhoto == null) {
+            try {
+                savedPhoto=android.util.Base64.encodeToString(coverFile().readFully(),android.util.Base64.NO_WRAP);
+            } catch (IOException absent) { savedPhoto=""; }
+        }
+        return savedPhoto;
+    }
+    private synchronized void commitCover(JSONObject o) throws Exception {
+        if (o.optBoolean("reset")) {
+            coverFile().delete();
+            savedPhoto="";
+        } else if (o.optBoolean("draft")) {
+            String current=draftPhoto;
+            if(current==null) throw new IOException("missing image");
+            android.util.AtomicFile file=coverFile();
+            FileOutputStream out=file.startWrite();
+            try {
+                out.write(android.util.Base64.decode(current,android.util.Base64.DEFAULT));
+                file.finishWrite(out);
+            } catch (IOException failure) {
+                file.failWrite(out);
+                throw failure;
+            }
+            savedPhoto=current;
+        }
+        draftPhoto=null;
+        prefs.edit().putInt("focus",Math.max(0,Math.min(100,o.optInt("focus",50))))
+            .putInt("shade",Math.max(15,Math.min(80,o.optInt("shade",40)))).apply();
+    }
+    private android.graphics.Bitmap decodeCover(android.net.Uri uri) throws IOException {
+        if (Build.VERSION.SDK_INT>=28) {
+            return android.graphics.ImageDecoder.decodeBitmap(
+                android.graphics.ImageDecoder.createSource(getContentResolver(),uri),
+                (decoder,info,source)->{
+                    int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+                    double ratio=Math.min(1,1600.0/Math.max(w,h));
+                    decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));
+                    decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+        }
+        android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();
+        opts.inJustDecodeBounds=true;
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            android.graphics.BitmapFactory.decodeStream(in,null,opts);
+        }
+        if(opts.outWidth<=0||opts.outHeight<=0)throw new IOException();
+        opts.inJustDecodeBounds=false;
+        opts.inSampleSize=1;
+        while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>1800)opts.inSampleSize*=2;
+        android.graphics.Bitmap bitmap;
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            bitmap=android.graphics.BitmapFactory.decodeStream(in,null,opts);
+        }
+        if (bitmap==null)throw new IOException();
+        if(Build.VERSION.SDK_INT>=24) {
+            int rotation=0;
+            try(InputStream in=getContentResolver().openInputStream(uri)) {
+                int orientation=new android.media.ExifInterface(in).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);
+                rotation=orientation==6?90:orientation==3?180:orientation==8?270:0;
+            } catch(IOException ignored) {}
+            if(rotation!=0) {
+                android.graphics.Matrix m=new android.graphics.Matrix();
+                m.postRotate(rotation);
+                android.graphics.Bitmap rotated=android.graphics.Bitmap.createBitmap(bitmap,0,0,bitmap.getWidth(),bitmap.getHeight(),m,true);
+                if(rotated!=bitmap) bitmap.recycle();
+                bitmap=rotated;
+            }
+        }
+        return bitmap;
+    }
+    private void prepareCover(android.net.Uri uri) {
+        if(!"content".equals(uri.getScheme()))return;
+        new Thread(()->{
+            try {
+                android.graphics.Bitmap bitmap=decodeCover(uri);
+                ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                try {
+                    if(!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,88,bytes))throw new IOException();
+                } finally { bitmap.recycle(); }
+                draftPhoto=android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP);
+                runOnUiThread(()->{
+                    if(!isFinishing()&&!isDestroyed())web.evaluateJavascript("window.previewCover && previewCover()",null);
+                });
+            } catch(Exception | OutOfMemoryError badImage) {
+                runOnUiThread(()->Toast.makeText(this,"无法读取照片，请换一张试试",Toast.LENGTH_SHORT).show());
+            }
+        },"ledger-photo").start();
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request,result,data);
+        if (request == PICK_BACKGROUND) {
+            if(result==RESULT_OK && data!=null && data.getData()!=null)prepareCover(data.getData());
+            return;
+        }
         if (request == 52 && result == RESULT_OK && data != null && data.getData()!=null) {
             try (InputStream in = getContentResolver().openInputStream(data.getData());
                  ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -162,6 +262,16 @@ public class MainActivity extends Activity {
                 Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     android.net.Uri.parse("package:"+getPackageName()));
                 startActivity(i);
+            }
+            if ("choosePhoto".equals(op)) {
+                Intent i = Build.VERSION.SDK_INT>=33 ?
+                    new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES) :
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                try { startActivityForResult(i,PICK_BACKGROUND); }
+                catch(ActivityNotFoundException noPicker) {
+                    startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),PICK_BACKGROUND);
+                }
             }
             if ("pick".equals(op)) {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -203,6 +313,7 @@ public class MainActivity extends Activity {
             .put("accounts",rows(sql,"SELECT * FROM wallets ORDER BY rowid"))
             .put("transfers",rows(sql,"SELECT * FROM transfers ORDER BY time DESC,id DESC"))
             .put("budgets",rows(sql,"SELECT *, CAST(ROUND(amount*100) AS INTEGER) cents FROM budgets"))
+            .put("charts",new JSONObject(prefs.getString("charts","{}")))
             .put("theme",prefs.getString("theme","auto")).put("dark",night(this))
             .put("hidden",prefs.getBoolean("hidden",false)).put("review",reviewMode(this))
             .put("period",prefs.getString(KEY_CHART_PERIOD,"日"));
@@ -282,6 +393,12 @@ public class MainActivity extends Activity {
                 String val = o.optString("value","");
                 switch (op) {
                     case "load": return snapshot().toString();
+                    case "catalog": return asset("categories.json");
+                    case "cover":
+                        return new JSONObject().put("photo",o.optBoolean("draft")?draftPhoto:coverData())
+                            .put("focus",prefs.getInt("focus",50)).put("shade",prefs.getInt("shade",40)).toString();
+                    case "applyCover": commitCover(o); break;
+                    case "charts": prefs.edit().putString("charts",o.getJSONObject("styles").toString()).apply(); break;
                     case "parse":
                         JSONArray result = new JSONArray();
                         for (Entry e : SmartParser.parse(val)) {
@@ -296,7 +413,7 @@ public class MainActivity extends Activity {
                         else prefs.edit().putString("period".equals(op) ? KEY_CHART_PERIOD : "theme",val).apply();
                         if ("theme".equals(op)) runOnUiThread(() -> systemAction(op,val));
                         break;
-                    case "access": case "listener": case "notify": case "refresh": case "csv": case "pick":
+                    case "choosePhoto": case "access": case "listener": case "notify": case "refresh": case "csv": case "pick":
                         runOnUiThread(() -> systemAction(op,val)); break;
                     default: mutate(op,o);
                 }
@@ -305,7 +422,7 @@ public class MainActivity extends Activity {
         }
     }
     public static String iconForCategory(String c) { if ("餐饮".equals(c)) return "🍜"; if ("交通".equals(c)) return "🚗"; if ("购物".equals(c)) return "🛍️"; if ("住房".equals(c)) return "🏠"; if ("学习".equals(c)) return "📚"; if ("医疗".equals(c)) return "💊"; if ("娱乐".equals(c)) return "🎮"; if ("通讯".equals(c)) return "📱"; if ("人情".equals(c)) return "🧧"; if ("工资".equals(c)) return "💼"; if ("退款".equals(c)) return "↩️"; return "📌"; }
-    public static class Entry { public long id; public double amount; public String type = "支出"; public String category = "其他"; public String account = "其他"; public String note = ""; public String source = "手动记账"; public long time = System.currentTimeMillis(); }
+    public static class Entry { public long id; public double amount; public String type = "支出"; public String sub = ""; public String category = "其他"; public String account = "其他"; public String note = ""; public String source = "手动记账"; public long time = System.currentTimeMillis(); }
     public static class SmartParser {
         public static List<Entry> parse(String raw) { List<Entry> result = new ArrayList<>(); if (raw == null) return result; for (String line : raw.split("\\n|；|;。")) { Entry e = parseOne(line.trim()); if (e != null) result.add(e); } return result; }
         public static Entry parseOne(String line) { if (line == null || line.trim().isEmpty()) return null; double chosen = 0; Matcher money = Pattern.compile("[¥￥]?\\s*([-+]?\\d+(?:\\.\\d{1,2})?)\\s*(?:元)?").matcher(line.replace(",", "").replaceAll("20[0-9]{2}[-/年][0-9]{1,2}[-/月][0-9]{1,2}日?|[0-9]{1,2}:[0-9]{2}(:[0-9]{2})?", " ")); while (money.find()) { double v = Math.abs(toDouble(money.group(1))); if (v > 0 && v < 100000000) { chosen = v; break; } } if (chosen <= 0) return null; Entry e = new Entry(); e.amount = chosen; e.type = inferType(line); e.category = inferCategory(line, e.type); e.account = inferAccount(line); e.note = cleanNote(line); e.source = "智能解析"; e.time = inferDate(line); return e; }
@@ -348,7 +465,7 @@ public class MainActivity extends Activity {
             }
             return list.toArray(new String[0]);
         }
-        public long insert(Entry e) { ContentValues v = new ContentValues(); v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time); return getWritableDatabase().insert("entries", null, v); }
+        public long insert(Entry e) { ContentValues v = new ContentValues(); v.put("sub",e.sub); v.put("amount", e.amount); v.put("type", e.type); v.put("category", e.category); v.put("account", e.account); v.put("note", e.note); v.put("source", e.source); v.put("time", e.time); return getWritableDatabase().insert("entries", null, v); }
         public List<Entry> listEntries(int limit, String query, String type) { List<Entry> list = new ArrayList<>(); StringBuilder where = new StringBuilder("1=1"); List<String> args = new ArrayList<>(); if (query != null && !query.isEmpty()) { where.append(" AND (note LIKE ? OR category LIKE ? OR account LIKE ?)"); String q = "%" + query + "%"; args.add(q); args.add(q); args.add(q); } if (type != null && !"全部".equals(type)) { where.append(" AND type=?"); args.add(type); } Cursor c = getReadableDatabase().query("entries", null, where.toString(), args.toArray(new String[0]), null, null, "time DESC, id DESC", String.valueOf(limit)); while (c.moveToNext()) list.add(readEntry(c)); c.close(); return list; }
         private Entry readEntry(Cursor c) { Entry e = new Entry(); e.id = c.getLong(c.getColumnIndexOrThrow("id")); e.amount = c.getDouble(c.getColumnIndexOrThrow("amount")); e.type = c.getString(c.getColumnIndexOrThrow("type")); e.category = c.getString(c.getColumnIndexOrThrow("category")); e.account = c.getString(c.getColumnIndexOrThrow("account")); e.note = c.getString(c.getColumnIndexOrThrow("note")); e.source = c.getString(c.getColumnIndexOrThrow("source")); e.time = c.getLong(c.getColumnIndexOrThrow("time")); return e; }
         public void setBudget(String month, String category, double amount) { ContentValues v = new ContentValues(); v.put("month", month); v.put("category", category); v.put("amount", amount); getWritableDatabase().insertWithOnConflict("budgets", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
